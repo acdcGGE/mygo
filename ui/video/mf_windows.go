@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
+	"path"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -30,6 +33,40 @@ import (
 // window.
 
 const ringSize = 3
+
+// mp4Start is where the engine has Media Foundation begin an MP4, in
+// place of 0. Played from 0 (as it opens, sought to 0, or looping by
+// itself), Media Foundation plays the AAC encoder delay that an MP4's edit
+// list cuts off: its clock stands, or starts again, while the picture runs
+// on, which then stands, 0.2 s to 0.5 s in, for 0.1 s to 0.5 s, until the
+// clock catches up, as the sound plays on. Begun at, or sought to, any
+// time past 0, it cuts the delay off. Other containers begin at 0: Media
+// Foundation lands a seek in an MPEG-TS elsewhere than asked, though not
+// one to 0.
+const mp4Start = time.Millisecond
+
+// startOf is where the engine begins s: mp4Start where Media Foundation
+// reads it as an MP4, which it tells by the extension of its name (or of
+// the name setData gives it), else 0.
+func startOf(s source) time.Duration {
+	if s.data != nil {
+		if len(s.data) >= 8 && string(s.data[4:8]) == "ftyp" {
+			return mp4Start
+		}
+		return 0
+	}
+	name := s.path
+	if name == "" {
+		if u, err := url.Parse(s.url); err == nil {
+			name = u.Path
+		}
+	}
+	switch strings.ToLower(path.Ext(strings.ReplaceAll(name, `\`, "/"))) {
+	case ".mp4", ".m4v", ".mov", ".3gp", ".3g2":
+		return mp4Start
+	}
+	return 0
+}
 
 var (
 	mfOnce sync.Once
@@ -103,7 +140,6 @@ const (
 	engineSetDefaultRate      = 22
 	engineSetPlaybackRate     = 24
 	engineIsEnded             = 27
-	engineSetLoop             = 31
 	enginePlay                = 32
 	enginePause               = 33
 	engineSetMuted            = 35
@@ -275,6 +311,11 @@ type mfEngine struct {
 	// for it again is due (pollFirst).
 	loaded, polling bool
 	closed          bool
+	// start is where the video begins (startOf), in place of 0.
+	start time.Duration
+	// life is held by loopBack as it calls the engine, and by Close as it
+	// frees it.
+	life sync.RWMutex
 }
 
 // sharedFrame is a texture of the ring, and its surface.
@@ -364,6 +405,10 @@ func newEngine(s source) (media.Engine, error) {
 			return nil, fmt.Errorf("video: cannot open %s: %#x", s.url, uint32(hr))
 		}
 	}
+	if e.start = startOf(s); e.start > 0 {
+		// Set before the video loads, the time is where it begins.
+		callSetDouble(e.engine, engineSetCurrentTime, e.start.Seconds())
+	}
 	ok = true
 	return e, nil
 }
@@ -413,7 +458,9 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 		e.state = media.Failed
 		e.err = fmt.Errorf("video: Media Foundation could not play the video (error %d, %#x)", param1, param2)
 	case eventEnded:
-		if !e.loop {
+		if e.loop {
+			go e.loopBack()
+		} else {
 			e.state = media.Ended
 		}
 	case eventWaiting:
@@ -425,8 +472,9 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 			e.state = media.Ready
 		}
 	case eventSeeked:
+		// A seek of Seek's lands, not the engine's own to its start.
+		e.landed = !e.seekSince.IsZero()
 		e.seekSince = time.Time{}
-		e.landed = true
 	case eventFrameStepCompleted:
 		e.stepped = true
 	case eventLoadedData:
@@ -708,6 +756,7 @@ func (e *mfEngine) Seek(d time.Duration) {
 }
 
 func (e *mfEngine) seek(d time.Duration) {
+	d = max(d, e.start)
 	e.mu.Lock()
 	if e.state == media.Ended {
 		e.state = media.Ready
@@ -718,11 +767,28 @@ func (e *mfEngine) seek(d time.Duration) {
 	callSetDouble(e.engine, engineSetCurrentTime, d.Seconds())
 }
 
+// SetLoop has the engine play the video again from its start as it ends,
+// which it does itself (loopBack): Media Foundation's loop plays it again
+// from 0.
 func (e *mfEngine) SetLoop(loop bool) {
 	e.mu.Lock()
 	e.loop = loop
 	e.mu.Unlock()
-	call(e.engine, engineSetLoop, boolArg(loop))
+}
+
+// loopBack plays a looping video again from its start as it ended, off
+// the thread of the event, unless the engine closed.
+func (e *mfEngine) loopBack() {
+	e.life.RLock()
+	defer e.life.RUnlock()
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return
+	}
+	callSetDouble(e.engine, engineSetCurrentTime, e.start.Seconds())
+	call(e.engine, enginePlay)
 }
 
 func (e *mfEngine) SetRate(r float64) {
@@ -752,6 +818,8 @@ func (e *mfEngine) Close() error {
 	e.closed = true
 	e.wake = nil
 	e.mu.Unlock()
+	e.life.Lock() // a loopBack under way
+	defer e.life.Unlock()
 	if e.engine != 0 {
 		call(e.engine, engineShutdown)
 	}

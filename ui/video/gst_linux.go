@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package video
 
@@ -364,7 +364,17 @@ func newEngine(s source) (media.Engine, error) {
 	}
 	setProperty(e.pipe, "uri", gTypeString, func(v *gValue) { gValueSetString(v, uri) })
 	if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
-		e.downloads()
+		// HLS/DASH/FLV streams and local proxy URLs do NOT want the
+		// GST_PLAY_FLAG_DOWNLOAD + ring-buffer mode — it fights with
+		// hlsdemux / dashdemux which already pull their own segments.
+		isLiveLike := strings.HasSuffix(uri, ".m3u8") ||
+			strings.HasSuffix(uri, ".mpd") ||
+			strings.HasSuffix(uri, ".flv") ||
+			strings.Contains(uri, "127.0.0.1") ||
+			strings.Contains(uri, "localhost")
+		if !isLiveLike {
+			e.downloads()
+		}
 	}
 	e.bus = gstElementGetBus(e.pipe)
 	gstElementSetState(e.pipe, gstStatePaused)

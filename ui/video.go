@@ -74,7 +74,8 @@ const videoStalled = 100 * time.Millisecond
 // a time. Call its methods on the main thread, in the view or an input
 // handler, as drawing does.
 type VideoPlayer struct {
-	bitmap *Bitmap
+	bitmap   *Bitmap
+	pictures uint64
 	// eng, unless nil, plays the video with the system's framework (see
 	// engine.go); the fields below up to it are the decoder's.
 	eng *videoEngine
@@ -169,7 +170,7 @@ func NewVideoPlayer(d VideoDecoder) (*VideoPlayer, error) {
 	}
 	first := videoRGBA(nil, f.Image)
 	dec := &videoDecode{d: d, free: make(chan *image.RGBA, videoAhead+2), quit: make(chan struct{})}
-	p := &VideoPlayer{dec: dec, bitmap: NewBitmap(first), first: first, firstDur: videoDuration(f.Duration), rate: 1, volume: 1}
+	p := &VideoPlayer{dec: dec, bitmap: NewBitmap(first), pictures: 1, first: first, firstDur: videoDuration(f.Duration), rate: 1, volume: 1}
 	p.cur, p.shows, p.end, p.curDur = first, first, p.firstDur, p.firstDur
 	p.resume.base = p.firstDur
 	runtime.AddCleanup(p, func(dec *videoDecode) { dec.halt() }, dec)
@@ -246,6 +247,10 @@ func (p *VideoPlayer) Ready() bool {
 	}
 	return true
 }
+
+// PictureCount returns how many pictures have reached the player's bitmap.
+// Redrawing the same picture leaves the count unchanged, even if audio plays on.
+func (p *VideoPlayer) PictureCount() uint64 { return p.pictures }
 
 // Buffering reports whether a stream waits for data it downloads, as a
 // player shows a spinner for.
@@ -652,6 +657,7 @@ func (p *VideoPlayer) show(img *image.RGBA) {
 	old := p.shows
 	p.shows = img
 	p.bitmap.Update(img)
+	p.pictures++
 	if old != p.cur {
 		p.release(old)
 	}

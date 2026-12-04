@@ -508,12 +508,18 @@ func TestEngineVideoReadyByFrame(t *testing.T) {
 	if got := shows(); got != videoRed || !p.Ready() {
 		t.Fatalf("first picture: %v, ready %v", got, p.Ready())
 	}
+	if shows() != videoRed || p.PictureCount() != 1 {
+		t.Fatalf("redrawn first frame: %d pictures", p.PictureCount())
+	}
 	if !tt.h.afterAt.Equal(tt.Now().Add(100 * time.Millisecond)) {
 		t.Fatalf("After due %v, want 100ms", tt.h.afterAt.Sub(tt.Now()))
 	}
 	tt.Advance(100 * time.Millisecond)
 	if got := shows(); got != videoGreen {
 		t.Fatalf("100ms on: %v", got)
+	}
+	if p.PictureCount() != 2 {
+		t.Fatalf("second frame: %d pictures", p.PictureCount())
 	}
 }
 

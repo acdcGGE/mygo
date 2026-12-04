@@ -176,6 +176,7 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 		v.ready = true
 		if changed {
 			p.bitmap.showPicture(pic)
+			p.pictures++
 		}
 		if v.state == media.Loading {
 			// The first picture, which makes the engine ready: it plays

@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
+
+var dmgAttachMu sync.Mutex
 
 // finderHasCustomIcon is the Finder flag of folders with a custom icon.
 const finderHasCustomIcon = 0x0400
@@ -93,28 +96,34 @@ func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, 
 	if err := os.Mkdir(mnt, 0o755); err != nil {
 		return "", err
 	}
-	disk, err := hdiutilAttach("-readwrite", "-noverify", "-noautoopen", "-nobrowse", "-mountpoint", mnt, rw)
-	if err != nil {
+	if err := func() error {
+		dmgAttachMu.Lock()
+		defer dmgAttachMu.Unlock()
+		disk, err := hdiutilAttach("-readwrite", "-noverify", "-noautoopen", "-nobrowse", "-mountpoint", mnt, rw)
+		if err != nil {
+			return err
+		}
+		attached := true
+		defer func() {
+			if attached {
+				_ = exec.Command("hdiutil", "detach", "-force", disk).Run()
+			}
+		}()
+		if hasIcon {
+			if err := setFinderFlags(mnt, finderHasCustomIcon); err != nil {
+				return err
+			}
+		}
+		_ = os.RemoveAll(filepath.Join(mnt, ".fseventsd"))
+		_ = os.RemoveAll(filepath.Join(mnt, ".Trashes"))
+		if err := hdiutilRetrying("detach", disk); err != nil {
+			return err
+		}
+		attached = false
+		return nil
+	}(); err != nil {
 		return "", err
 	}
-	attached := true
-	defer func() {
-		if attached {
-			_ = exec.Command("hdiutil", "detach", "-force", disk).Run()
-		}
-	}()
-	if hasIcon {
-		if err := setFinderFlags(mnt, finderHasCustomIcon); err != nil {
-			return "", err
-		}
-	}
-	// Created by macOS while the image is mounted.
-	_ = os.RemoveAll(filepath.Join(mnt, ".fseventsd"))
-	_ = os.RemoveAll(filepath.Join(mnt, ".Trashes"))
-	if err := hdiutilRetrying("detach", disk); err != nil {
-		return "", err
-	}
-	attached = false
 
 	// LZMA gives the smallest images; it needs macOS 10.15, below the
 	// minimum MyGo supports.

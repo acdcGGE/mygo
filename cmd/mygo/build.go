@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -24,6 +25,7 @@ type buildOptions struct {
 	pkg           string            // directory of the main package
 	work          string            // for generated files
 	overlay       map[string]string // go build -overlay entries (the frontend)
+	winSysoReady  bool
 }
 
 func runBuild(args []string) error {
@@ -160,29 +162,64 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 		return err
 	}
 
-	var built []string
+	seenWinArch := map[string]bool{}
 	for _, p := range targets {
-		if isWebPlatform(p) {
-			paths, err := buildWeb(c, opts)
-			built = append(built, paths...)
-			if err != nil {
-				return err
-			}
+		goos, goarch, ok := strings.Cut(p, "/")
+		if !ok || goos != "windows" || seenWinArch[goarch] {
 			continue
 		}
-		if mobile, ok := mobilePlatform(p); ok {
-			paths, err := mobile(c, opts)
-			built = append(built, paths...)
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		goos, goarch, _ := strings.Cut(p, "/")
-		paths, err := buildPlatform(c, goos, goarch, opts)
-		built = append(built, paths...)
+		seenWinArch[goarch] = true
+		cleanup, err := windowsResources(c, opts.pkg, goarch)
 		if err != nil {
 			return err
+		}
+		defer cleanup()
+	}
+	opts.winSysoReady = true
+
+	runTarget := func(idx int, p string) ([]string, error) {
+		cp := *c
+		pOpts := opts
+		pOpts.work = filepath.Join(work, fmt.Sprintf("target-%d", idx))
+		if err := os.MkdirAll(pOpts.work, 0o755); err != nil {
+			return nil, err
+		}
+		if isWebPlatform(p) {
+			return buildWeb(&cp, pOpts)
+		}
+		if mobile, ok := mobilePlatform(p); ok {
+			return mobile(&cp, pOpts)
+		}
+		goos, goarch, _ := strings.Cut(p, "/")
+		return buildPlatform(&cp, goos, goarch, pOpts)
+	}
+
+	var built []string
+	if len(targets) <= 1 {
+		for i, p := range targets {
+			paths, err := runTarget(i, p)
+			built = append(built, paths...)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		results := make([][]string, len(targets))
+		errs := make([]error, len(targets))
+		var wg sync.WaitGroup
+		for i, p := range targets {
+			wg.Add(1)
+			go func(idx int, target string) {
+				defer wg.Done()
+				results[idx], errs[idx] = runTarget(idx, target)
+			}(i, p)
+		}
+		wg.Wait()
+		for i := range targets {
+			built = append(built, results[i]...)
+			if errs[i] != nil {
+				return errs[i]
+			}
 		}
 	}
 	if c.Updates != nil {
@@ -289,7 +326,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 	compile := func(arch, out string) error {
 		t := con.start("Compiling " + goos + "/" + arch)
 		err := func() error {
-			if goos == "windows" {
+			if goos == "windows" && !opts.winSysoReady {
 				cleanup, err := windowsResources(c, opts.pkg, arch)
 				if err != nil {
 					return err

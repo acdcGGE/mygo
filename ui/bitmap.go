@@ -8,6 +8,7 @@ import (
 	_ "image/jpeg" // DecodeBitmap
 	_ "image/png"  // DecodeBitmap
 	"math"
+	"sync"
 	"weak"
 
 	_ "golang.org/x/image/bmp"  // DecodeBitmap
@@ -21,6 +22,7 @@ import (
 // image is not free.
 type Bitmap struct {
 	imageMark
+	mu   sync.Mutex
 	img  *scene.Image
 	w, h int
 	// levels are the bitmap halved again and again, made as it shows
@@ -205,6 +207,8 @@ func decodeImage(data []byte) (*scene.Image, error) {
 // to show it. UpdateYUV shows frames in Y′CbCr, as decoders give them,
 // without converting them.
 func (b *Bitmap) Update(img image.Image) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.img.Scene != nil {
 		return // a canvas's: Canvas.Draw draws it
 	}
@@ -236,6 +240,8 @@ func (b *Bitmap) Update(img image.Image) {
 // that need pixels convert it (Picture.RGBA), into a buffer the bitmap
 // keeps for the next frame.
 func (b *Bitmap) showPicture(pic media.Picture) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.remake, b.source, b.released = nil, nil, false
 	img := b.img
 	if img.W != pic.W || img.H != pic.H || img.Surface == nil {
@@ -275,6 +281,8 @@ func (b *Bitmap) Size() (w, h int) { return b.w, b.h }
 // else to make them from and keeps them. Call it once the bitmap has
 // shown, on the main thread, as drawing does.
 func (b *Bitmap) ReleasePixels() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.img.Scene != nil {
 		return
 	}
@@ -338,6 +346,8 @@ func (b *Bitmap) imageSize() (float32, float32) {
 // sampling a bitmap far larger than it shows sees only some of its
 // pixels, which shimmer, where a level averages them all.
 func (b *Bitmap) smaller(shrink float32) *scene.Image {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.img.Scene != nil {
 		return b.img // a canvas, whose pixels the GPU keeps
 	}

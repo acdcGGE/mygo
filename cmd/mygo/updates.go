@@ -231,11 +231,13 @@ func writeArchive(c *Config, stage, target string, entries []string) ([]string, 
 	if key == nil {
 		return []string{archive}, nil
 	}
+	archiveURL := c.updateFile(name, false)
+	storeCachedDeltaBase(archiveURL, key.Public().(ed25519.PublicKey), sig, size, archive)
 	m := update.Manifest{
 		Version:   c.Version,
 		Notes:     notes,
 		Date:      time.Now().UTC().Format(time.RFC3339),
-		URL:       c.updateFile(name, false),
+		URL:       archiveURL,
 		Size:      size,
 		Signature: sig,
 	}
@@ -528,16 +530,129 @@ var (
 
 var errStalled = errors.New("no data")
 
+func deltaBaseCachePath(u string, pub ed25519.PublicKey, signature string, size int64) string {
+	if os.Getenv("MYGO_NO_DELTA_CACHE") == "1" || size <= 0 || signature == "" {
+		return ""
+	}
+	base, err := os.UserCacheDir()
+	if err != nil || base == "" {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte(u))
+	h.Write([]byte{0})
+	h.Write(pub)
+	h.Write([]byte{0})
+	h.Write([]byte(signature))
+	return filepath.Join(base, "mygo", "delta-bases", fmt.Sprintf("%x-%d.tar.gz", h.Sum(nil)[:16], size))
+}
+
+func loadCachedDeltaBase(u string, pub ed25519.PublicKey, signature string, size int64, dst string) bool {
+	cached := deltaBaseCachePath(u, pub, signature, size)
+	if cached == "" {
+		return false
+	}
+	st, err := os.Stat(cached)
+	if err != nil || st.Size() != size {
+		return false
+	}
+	in, err := os.Open(cached)
+	if err != nil {
+		return false
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return false
+	}
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, sum), io.LimitReader(in, size+1))
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || n != size || update.Verify(pub, sum.Sum(nil), signature) != nil {
+		_ = os.Remove(dst)
+		_ = os.Remove(cached)
+		return false
+	}
+	now := time.Now()
+	_ = os.Chtimes(cached, now, now)
+	return true
+}
+
+func storeCachedDeltaBase(u string, pub ed25519.PublicKey, signature string, size int64, src string) {
+	cached := deltaBaseCachePath(u, pub, signature, size)
+	if cached == "" {
+		return
+	}
+	dir := filepath.Dir(cached)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	if st, err := os.Stat(cached); err == nil && st.Size() == size {
+		return
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(dir, ".base-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	n, err := io.Copy(tmp, in)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || n != size {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, cached); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) <= 12 {
+		return
+	}
+	type item struct {
+		path string
+		mod  time.Time
+	}
+	var items []item
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			items = append(items, item{filepath.Join(dir, e.Name()), info.ModTime()})
+		}
+	}
+	slices.SortFunc(items, func(a, b item) int { return b.mod.Compare(a.mod) })
+	for i := 12; i < len(items); i++ {
+		_ = os.Remove(items[i].path)
+	}
+}
+
 // fetchSigned downloads a file of an update to path with get, and checks
 // its size and signature. A download that stalls or loses its connection
 // is tried again; get retries its request itself.
 func fetchSigned(get archiveGetter, u string, size int64, signature string, pub ed25519.PublicKey, path string) error {
+	if loadCachedDeltaBase(u, pub, signature, size, path) {
+		return nil
+	}
 	for attempt := 1; ; attempt++ {
 		sum, retry, err := fetchOnce(get, u, size, path)
 		switch {
 		case err == nil && update.Verify(pub, sum, signature) != nil:
 			return fmt.Errorf("%s is not signed with the key of updates.publicKey", u)
-		case err == nil || !retry || attempt == fetchAttempts:
+		case err == nil:
+			storeCachedDeltaBase(u, pub, signature, size, path)
+			return nil
+		case !retry || attempt == fetchAttempts:
 			return err
 		}
 		delay := time.Duration(attempt) * time.Second

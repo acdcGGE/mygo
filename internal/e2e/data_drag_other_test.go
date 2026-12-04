@@ -1,4 +1,4 @@
-//go:build !(darwin && !ios) && !(windows && (amd64 || arm64)) && !js
+//go:build !(darwin && !ios) && !(windows && (amd64 || arm64 || loong64)) && !js
 
 package e2e
 

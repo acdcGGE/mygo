@@ -1,4 +1,4 @@
-//go:build windows && (amd64 || arm64) && !mygo_noinspector
+//go:build windows && (amd64 || arm64 || loong64) && !mygo_noinspector
 
 package automation
 

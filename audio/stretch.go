@@ -213,7 +213,7 @@ func (st *stretcher) stretch(src source, speed float64) (int, bool) {
 	}
 	s := lo
 	if !st.first {
-		s = st.best(lo, hi)
+		s = st.best(lo, hi, a)
 	}
 	in := st.buf[int(s-st.base)*ch:]
 	o := st.out[:hs*ch]
@@ -244,8 +244,11 @@ func (st *stretcher) stretch(src source, speed float64) (int, bool) {
 
 // best returns the start between lo and hi of the segment whose first hop
 // is most like tail, by normalized cross-correlation in mono: every dec
-// frames, then each frame around the best.
-func (st *stretcher) best(lo, hi int64) int64 {
+// frames, then each frame around the best. When no candidate correlates
+// meaningfully with tail (transients, unvoiced attacks, or silence), it
+// falls back to expected instead of biasing to lo, which would otherwise
+// pull the segment backward into tail and double the attack on crossfade.
+func (st *stretcher) best(lo, hi, expected int64) int64 {
 	if st.nat >= lo && st.nat <= hi {
 		// The natural continuation itself: a perfect match.
 		return st.nat
@@ -292,6 +295,14 @@ func (st *stretcher) best(lo, hi int64) int64 {
 				b, bs = s, x
 			}
 		}
+	}
+	var tailEnergy float32
+	for _, v := range t {
+		tailEnergy += v * v
+	}
+	const minCorrelation = 0.2
+	if bs <= minCorrelation*float32(math.Sqrt(float64(tailEnergy))) {
+		return min(max(expected, lo), hi)
 	}
 	return lo + int64(b)
 }

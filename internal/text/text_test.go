@@ -2193,6 +2193,96 @@ func TestSystemCloseClosesEngineAtOnce(t *testing.T) {
 	}
 }
 
+// TestFontCleanupsAllocateNothing finds Fonts unreachable as the
+// runtime's cleanup goroutines do (deadFonts.add), with the engine open
+// and once it closed through CloseEngine: noting their native fonts
+// allocates nothing, in the room own made for them, as these goroutines
+// may run while a Tester counts a frame's allocations, which
+// testing.AllocsPerRun counts for the whole process.
+func TestFontCleanupsAllocateNothing(t *testing.T) {
+	var n nativeFonts
+	fonts := make([]*Font, 200)
+	for i := range fonts {
+		fonts[i] = &Font{native: uintptr(i + 1)}
+		n.own(fonts[i])
+	}
+	d := n.dead
+	// 50 Fonts at a time, which AllocsPerRun finds twice: any allocation
+	// counts.
+	var found uintptr
+	add := func() {
+		for range 50 {
+			found++
+			d.add(found)
+		}
+	}
+	if a := testing.AllocsPerRun(1, add); a != 0 {
+		t.Errorf("%v allocations for 50 Fonts found unreachable", a)
+	}
+	n.releaseLater()
+	n.closeFonts(func(uintptr) {})
+	if a := testing.AllocsPerRun(1, add); a != 0 {
+		t.Errorf("%v allocations for 50 Fonts found unreachable once the engine closed", a)
+	}
+	// What add noted was none of the Fonts': they go now, for real.
+	d.mu.Lock()
+	d.live += int(found)
+	d.native = d.native[:0]
+	d.mu.Unlock()
+	fonts = nil
+	wait.Until(t, "the Fonts found unreachable", func() bool {
+		runtime.GC()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.live == 0
+	})
+	releaseClosedFonts()
+}
+
+// TestClosedEngineFontsWaitForTheNextSystem closes the engine of a
+// System New made through CloseEngine, as package ui does with the text
+// systems of ended Testers it doesn't keep, while a layout keeps one of
+// its Fonts: the native font isn't released on the cleanup goroutine that
+// finds the Font unreachable (a call into the system allocates), but as
+// the next System is made.
+func TestClosedEngineFontsWaitForTheNextSystem(t *testing.T) {
+	rec := &closeRecord{released: map[uintptr]bool{}}
+	var d *deadFonts
+	var native uintptr
+	var kept *Layout
+	func() {
+		s, e := New(), &closingEngine{rec: rec}
+		s.start(e)
+		kept = s.Layout(Params{Text: "Kept", Style: Style{Size: 13}})
+		native = kept.Lines[0].Glyphs[0].Font.native
+		d = e.dead
+		s.CloseEngine()
+	}()
+	if closed, released := rec.read(); !closed || released[native] {
+		t.Fatalf("closed %v, the kept layout's font released %v", closed, released[native])
+	}
+	runtime.KeepAlive(kept)
+	kept = nil
+	wait.Until(t, "the kept layout's Font found unreachable", func() bool {
+		runtime.GC()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.live == 0
+	})
+	if _, released := rec.read(); released[native] {
+		t.Fatal("the font was released on the cleanup goroutine that found it unreachable")
+	}
+	New()
+	if _, released := rec.read(); !released[native] {
+		t.Fatal("the next System made didn't release the font")
+	}
+	closedFonts.mu.Lock()
+	defer closedFonts.mu.Unlock()
+	if slices.Contains(closedFonts.engines, d) {
+		t.Fatal("the closed engine's fonts are still waited for, all released")
+	}
+}
+
 // TestNewSystemClosesEngine drops a System New made, as a Tester's
 // window does (#1902): its engine closes once the System is unreachable,
 // and the native fonts of its Fonts go with it, or once nothing refers to

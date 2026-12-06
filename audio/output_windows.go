@@ -63,7 +63,6 @@ const (
 	speakerFrontRight             = 0x2
 	audclntShareModeShared        = 0
 	audclntStreamFlagsEventCB     = 0x00040000
-	audclntStreamFlagsNoPersist   = 0x00080000
 	audclntStreamFlagsAutoConvert = 0x80000000
 	audclntStreamFlagsSRCQuality  = 0x08000000
 	waitObject0                   = 0
@@ -192,7 +191,10 @@ func (d *wasapiDevice) open(ahead time.Duration) error {
 	}
 	// ahead, converted to the device's format by WASAPI's resampler.
 	duration := uintptr(ahead / 100) // in 100 ns
-	flags := uintptr(audclntStreamFlagsEventCB | audclntStreamFlagsNoPersist | audclntStreamFlagsAutoConvert | audclntStreamFlagsSRCQuality)
+	// Not AUDCLNT_STREAMFLAGS_NOPERSIST: the output closes when idle and
+	// opens again, and a session that does not persist would forget the
+	// volume the user set for the app in the volume mixer each time.
+	flags := uintptr(audclntStreamFlagsEventCB | audclntStreamFlagsAutoConvert | audclntStreamFlagsSRCQuality)
 	if hr := comCall(d.client, 3, audclntShareModeShared, flags, duration, 0, uintptr(unsafe.Pointer(&f)), 0); failed(hr) {
 		return hresult("IAudioClient.Initialize", hr)
 	}

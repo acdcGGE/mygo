@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"net/url"
 	"path"
 	"runtime"
@@ -76,6 +77,8 @@ var (
 	ole32    = syscall.NewLazyDLL(device.SystemDir() + `\ole32.dll`)
 	oleaut32 = syscall.NewLazyDLL(device.SystemDir() + `\oleaut32.dll`)
 	shlwapi  = syscall.NewLazyDLL(device.SystemDir() + `\shlwapi.dll`)
+	mf       = syscall.NewLazyDLL(device.SystemDir() + `\mf.dll`)
+	propsys  = syscall.NewLazyDLL(device.SystemDir() + `\propsys.dll`)
 
 	procMFStartup                    = mfplat.NewProc("MFStartup")
 	procMFCreateDXGIDeviceManager    = mfplat.NewProc("MFCreateDXGIDeviceManager")
@@ -88,6 +91,8 @@ var (
 	procSysAllocString               = oleaut32.NewProc("SysAllocString")
 	procSysFreeString                = oleaut32.NewProc("SysFreeString")
 	procSHCreateMemStream            = shlwapi.NewProc("SHCreateMemStream")
+	procMFCreateProxyLocator         = mf.NewProc("MFCreateProxyLocator")
+	procPSCreateMemoryPropertyStore  = propsys.NewProc("PSCreateMemoryPropertyStore")
 
 	// notifyVtbl is the vtable of the engines' IMFMediaEngineNotify
 	// objects, and engines the engines by the number each object holds.
@@ -95,6 +100,12 @@ var (
 	engines    sync.Map // uint64 → *mfEngine
 	lastEngine atomic.Uint64
 	lastShared atomic.Uint64
+
+	// directProxy is an IMFNetProxyLocatorFactory whose proxy locators
+	// use no proxy, CoTaskMemAlloc'd once, with its vtable; 0 where
+	// Media Foundation lacks what it needs.
+	directProxy     uintptr
+	directProxyVtbl [4]uintptr
 )
 
 type guid struct {
@@ -116,6 +127,36 @@ var (
 	mfMediaEngineCallback          = guid{0xc60381b8, 0x83a4, 0x41f8, [8]byte{0xa3, 0xd0, 0xde, 0x05, 0x07, 0x68, 0x49, 0xa9}}
 	mfMediaEngineDXGIManager       = guid{0x065702da, 0x1094, 0x486d, [8]byte{0x86, 0x17, 0xee, 0x7c, 0xc4, 0xee, 0x46, 0x48}}
 	mfMediaEngineVideoOutputFormat = guid{0x5066893c, 0x8cf9, 0x42bc, [8]byte{0x8b, 0x8a, 0x47, 0x22, 0x12, 0xe5, 0x27, 0x26}}
+
+	mfMediaEngineSourceResolverConfigStore = guid{0x0ac0c497, 0xb3c4, 0x48c9, [8]byte{0x9c, 0xde, 0xbb, 0x8c, 0xa2, 0x44, 0x2c, 0xa3}}
+	iidIMFNetProxyLocatorFactory           = guid{0xe9cd0384, 0xa268, 0x4bb4, [8]byte{0x82, 0xde, 0x65, 0x8d, 0x53, 0x57, 0x4d, 0x41}}
+	iidIPropertyStore                      = guid{0x886d8eeb, 0x8cf2, 0x4446, [8]byte{0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99}}
+	// Keys of the property stores of the source resolver and of proxy
+	// locators (PID 0).
+	mfNetSourceProxyLocatorFactory = propertyKey{guid{0x3cb1f283, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxySettings       = propertyKey{guid{0x3cb1f287, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+)
+
+// propertyKey is PROPERTYKEY.
+type propertyKey struct {
+	fmtid guid
+	pid   uint32
+}
+
+// propVariant is PROPVARIANT on 64-bit Windows: its type, and the
+// first word of its 16-byte union.
+type propVariant struct {
+	vt  uint16
+	_   [3]uint16
+	val uintptr
+	_   uintptr
+}
+
+const (
+	vtI4      = 3
+	vtUnknown = 13
+
+	mfNetProxySettingNone = 0 // MFNET_PROXYSETTING_NONE
 )
 
 // The methods of the interfaces, by their places in the vtables.
@@ -129,6 +170,8 @@ const (
 	managerResetDevice = 7
 
 	factoryCreateInstance = 3
+
+	storeSetValue = 6
 
 	engineGetError            = 3
 	engineSetSource           = 6
@@ -250,8 +293,80 @@ func loadMediaFoundation() error {
 			syscall.NewCallback(notifyAddRef), // Release: the engine frees it
 			syscall.NewCallback(notifyEvent),
 		}
+		if procMFCreateProxyLocator.Find() == nil && procPSCreateMemoryPropertyStore.Find() == nil {
+			directProxyVtbl = [4]uintptr{
+				syscall.NewCallback(directProxyQueryInterface),
+				notifyVtbl[1], // AddRef and Release: it lives for good
+				notifyVtbl[1],
+				syscall.NewCallback(directProxyLocator),
+			}
+			if p, _, _ := procCoTaskMemAlloc.Call(unsafe.Sizeof(uintptr(0))); p != 0 {
+				*(*uintptr)(cptr(p)) = uintptr(unsafe.Pointer(&directProxyVtbl))
+				directProxy = p
+			}
+		}
 	})
 	return mfErr
+}
+
+// isLoopback reports whether rawURL names a server on this computer.
+func isLoopback(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.IsLoopback()
+}
+
+// directResolverStore returns a property store for the source resolver
+// whose proxy locators use no proxy, or 0. Media Foundation otherwise
+// takes the browser's proxy for HTTP, and a proxy that does not reach
+// a server on this computer fails the source.
+func directResolverStore() uintptr {
+	if directProxy == 0 {
+		return 0
+	}
+	return newPropertyStore(mfNetSourceProxyLocatorFactory, propVariant{vt: vtUnknown, val: directProxy})
+}
+
+// newPropertyStore returns a property store in memory holding v under
+// key, or 0.
+func newPropertyStore(key propertyKey, v propVariant) uintptr {
+	var store uintptr
+	if hr, _, _ := procPSCreateMemoryPropertyStore.Call(uintptr(unsafe.Pointer(&iidIPropertyStore)), uintptr(unsafe.Pointer(&store))); failed(hr) {
+		return 0
+	}
+	if failed(call(store, storeSetValue, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&v)))) {
+		free(&store)
+	}
+	return store
+}
+
+func directProxyQueryInterface(this, riid, out uintptr) uintptr {
+	g := *(*guid)(cptr(riid))
+	if g == iidIUnknown || g == iidIMFNetProxyLocatorFactory {
+		*(*uintptr)(cptr(out)) = this
+		return 0
+	}
+	*(*uintptr)(cptr(out)) = 0
+	return 0x80004002 // E_NOINTERFACE
+}
+
+// directProxyLocator is IMFNetProxyLocatorFactory.CreateProxyLocator,
+// called by Media Foundation on threads of its own.
+func directProxyLocator(this, protocol, out uintptr) uintptr {
+	config := newPropertyStore(mfNetSourceProxySettings, propVariant{vt: vtI4, val: mfNetProxySettingNone})
+	if config == 0 {
+		return 0x80004005 // E_FAIL
+	}
+	defer free(&config)
+	hr, _, _ := procMFCreateProxyLocator.Call(protocol, config, out)
+	return hr
 }
 
 func notifyQueryInterface(this, riid, out uintptr) uintptr {
@@ -367,7 +482,7 @@ func newEngine(s source) (media.Engine, error) {
 	engines.Store(e.id, e)
 
 	var attrs, factory uintptr
-	if hr, _, _ := procMFCreateAttributes.Call(uintptr(unsafe.Pointer(&attrs)), 3); failed(hr) {
+	if hr, _, _ := procMFCreateAttributes.Call(uintptr(unsafe.Pointer(&attrs)), 4); failed(hr) {
 		return nil, fmt.Errorf("video: MFCreateAttributes: %#x", uint32(hr))
 	}
 	defer free(&attrs)
@@ -375,6 +490,14 @@ func newEngine(s source) (media.Engine, error) {
 	call(attrs, attrSetUnknown, uintptr(unsafe.Pointer(&mfMediaEngineDXGIManager)), e.manager)
 	const formatB8G8R8A8Unorm = 87
 	call(attrs, attrSetUINT32, uintptr(unsafe.Pointer(&mfMediaEngineVideoOutputFormat)), formatB8G8R8A8Unorm)
+	// A server on this computer, such as an app's own that relays the
+	// video, is never reached through a proxy.
+	if s.data == nil && s.path == "" && isLoopback(s.url) {
+		if store := directResolverStore(); store != 0 {
+			call(attrs, attrSetUnknown, uintptr(unsafe.Pointer(&mfMediaEngineSourceResolverConfigStore)), store)
+			free(&store)
+		}
+	}
 	const clsctxInprocServer = 1
 	if hr, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidMFMediaEngineClassFactory)), 0, clsctxInprocServer,
 		uintptr(unsafe.Pointer(&iidIMFMediaEngineClassFactory)), uintptr(unsafe.Pointer(&factory))); failed(hr) {

@@ -16,6 +16,7 @@ import (
 
 	fetch "github.com/egoist/mygo/internal/download"
 	"github.com/egoist/mygo/internal/nsis"
+	"github.com/egoist/mygo/internal/update"
 )
 
 // The Windows installer is built with NSIS: a per-user install in
@@ -130,6 +131,10 @@ func writeInstaller(c *Config, stage, work, exe, goarch string, installed []stri
 			fmt.Fprintf(&files, "  File /r %s\n", nsisString(p))
 		} else {
 			fmt.Fprintf(&files, "  File %s\n", nsisString(p))
+		}
+		if name == update.FileList {
+			// Hidden, as the updater writes it. File replaces a hidden one.
+			fmt.Fprintf(&files, "  SetFileAttributes \"$INSTDIR\\%s\" HIDDEN\n", nsisEscape(name))
 		}
 	}
 	icon := ""

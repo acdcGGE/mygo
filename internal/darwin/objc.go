@@ -491,6 +491,17 @@ func callBlock(block uintptr, args ...uintptr) {
 	purego.SyscallN(lit[2], a[:n+1]...)
 }
 
+// callBlockRect invokes an Objective-C block taking a single NSRect argument.
+func callBlockRect(block uintptr, r NSRect) {
+	if block == 0 {
+		return
+	}
+	lit := *(**[3]uintptr)(unsafe.Pointer(&block))
+	var fn func(block uintptr, r NSRect)
+	purego.RegisterFunc(&fn, lit[2])
+	fn(block, r)
+}
+
 // newBlock creates a block backed by a Go function. The function must take
 // objc.Block as its first parameter.
 func newBlock(fn any) objc.Block { return objc.NewBlock(fn) }

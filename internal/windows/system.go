@@ -417,6 +417,10 @@ func (c clipboard) AvailableFormats() []string {
 
 type shell struct{}
 
+// shellExecute runs verb on file, or with verb "" its default verb, what
+// a double-click does, falling back to "open" and then to the first verb
+// registered. "open" itself is not registered for folders on every
+// system, where asking for it fails with SE_ERR_NOASSOC (31).
 func shellExecute(verb, file, params string) error {
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(u16Opt(verb))), uintptr(unsafe.Pointer(u16(file))), uintptr(unsafe.Pointer(u16Opt(params))), 0, swShowNormal)
 	if r <= 32 {
@@ -426,7 +430,7 @@ func shellExecute(verb, file, params string) error {
 }
 
 func (shell) OpenExternal(target string) error {
-	return shellExecute("open", externalShellTarget(target), "")
+	return shellExecute("", externalShellTarget(target), "")
 }
 
 // Passing a file URL to ShellExecute can stall while it resolves the URL.
@@ -461,7 +465,7 @@ func hasDriveRoot(path string) bool {
 	return ('A' <= drive && drive <= 'Z') || ('a' <= drive && drive <= 'z')
 }
 
-func (shell) OpenPath(path string) error { return shellExecute("open", path, "") }
+func (shell) OpenPath(path string) error { return shellExecute("", path, "") }
 
 func (shell) ShowItemInFolder(path string) {
 	_ = shellExecute("open", "explorer.exe", `/select,"`+path+`"`)

@@ -14,12 +14,15 @@ import (
 // entries that the list of the version it replaces names and its own
 // version lacks, and leaves those that no list names, such as the data of
 // a portable copy, or the installer's uninstaller. App bundles have none:
-// updates replace the whole bundle.
+// updates replace the whole bundle. It is hidden on Windows, where a dot
+// does not hide a file.
 const FileList = ".mygo-files"
 
 // WriteFileList writes the FileList of dir, naming entries (FileList and
 // what is not a name of dir's own entries left out), through a temporary
-// file renamed into place, so that the list is never half written.
+// file renamed into place, so that the list is never half written. On
+// Windows the file is hidden before the rename, which replaces a hidden
+// list as well and keeps the attribute of the file it moves.
 func WriteFileList(dir string, entries []string) error {
 	var names []string
 	for _, e := range entries {
@@ -43,6 +46,7 @@ func WriteFileList(dir string, entries []string) error {
 		err = cerr
 	}
 	if err == nil {
+		hide(f.Name())
 		err = os.Rename(f.Name(), filepath.Join(dir, FileList))
 	}
 	if err != nil {

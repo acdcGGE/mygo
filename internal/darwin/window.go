@@ -2996,6 +2996,15 @@ func registerWindowClasses() {
 				}
 				return child.web
 			}),
+			// window.outerWidth/outerHeight/screenX/screenY: WebKit asks the UI
+			// delegate for the window's frame; without this it uses an empty rect.
+			method("_webView:getWindowFrameWithCompletionHandler:", func(self id, _ objc.SEL, web id, handler uintptr) {
+				var r NSRect
+				if win := send(web, "window"); win != 0 {
+					r = msgRect(win, sel("frame"))
+				}
+				callBlockRect(handler, r)
+			}),
 			method("webViewDidClose:", func(self id, _ objc.SEL, web id) {
 				if w := b().windowFor(self); w != nil {
 					w.h.ClosedByPage()

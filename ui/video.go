@@ -436,11 +436,11 @@ func (p *VideoPlayer) advance(c *context) {
 		p.pos += time.Duration(float64(p.played(rt, now)) * p.rate)
 	}
 	p.rt, p.frame, p.at, p.due = rt, rt.frame, now, time.Time{}
-	if rt.preferences().ReduceMotion {
-		p.moved = false
-		p.show(p.first)
-		return
-	}
+	// MyDouyin fork: a decoder's video is an animated picture (a GIF or an
+	// animated WebP), and this path plays only those. It keeps moving even
+	// while the desktop asks for less motion (Preferences.ReduceMotion), so
+	// comment and article 动图 still animate with the system's animations
+	// turned off. System videos with sound play on too (see engine_video).
 	p.moved = !p.paused && !p.ended && !rt.host.occluded()
 	if !p.moved {
 		if !p.paused && !p.ended {

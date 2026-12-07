@@ -39,3 +39,75 @@ func TestIsLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestNotifyReferenceCountOutlivesEngine(t *testing.T) {
+	if err := loadMediaFoundation(); err != nil {
+		t.Skip(err)
+	}
+	const comAddRef, comEventNotify = 1, 3
+	n, err := newNotify(9001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queried uintptr
+	if hr := call(n, comQueryInterface, uintptr(unsafe.Pointer(&iidIMFMediaEngineNotify)), uintptr(unsafe.Pointer(&queried))); failed(hr) || queried != n {
+		t.Fatalf("QueryInterface hr=%#x ptr=%#x, want %#x", uint32(hr), queried, n)
+	}
+	if got := call(n, comAddRef); got != 3 {
+		t.Fatalf("AddRef = %d, want 3", got)
+	}
+	if got := notifyRelease(n); got != 2 {
+		t.Fatalf("engine release = %d, want 2", got)
+	}
+	if hr := call(n, comEventNotify, eventEnded, 0, 0); hr != 0 {
+		t.Fatalf("late EventNotify hr=%#x, want 0", uint32(hr))
+	}
+	if got := call(n, comRelease); got != 1 {
+		t.Fatalf("first async Release = %d, want 1", got)
+	}
+	if got := call(n, comRelease); got != 0 {
+		t.Fatalf("final async Release = %d, want 0", got)
+	}
+}
+
+func TestSharedVideoDeviceReusedAndRetiredOnRemoval(t *testing.T) {
+	if err := loadMediaFoundation(); err != nil {
+		t.Skip(err)
+	}
+	d1, err := acquireVideoDevice()
+	if err != nil {
+		t.Skip(err)
+	}
+	firstDev := d1.dev
+	d1.put()
+
+	d2, err := acquireVideoDevice()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2 != d1 || d2.dev != firstDev {
+		t.Fatalf("sequential acquire created a new device (%p/%#x vs %p/%#x)", d2, d2.dev, d1, firstDev)
+	}
+
+	prev := videoDeviceRemoved
+	videoDeviceRemoved = func(uintptr) bool { return true }
+	defer func() { videoDeviceRemoved = prev }()
+
+	d3, err := acquireVideoDevice()
+	if err != nil {
+		d2.put()
+		t.Fatal(err)
+	}
+	videoDeviceRemoved = prev
+	if d3 == d2 || d3.dev == firstDev {
+		t.Fatal("removed video device was not replaced")
+	}
+	if d2.dev == 0 {
+		t.Fatal("retired video device freed while d2 still held it")
+	}
+	d2.put()
+	if d2.dev != 0 {
+		t.Fatal("retired video device was not freed after last holder released it")
+	}
+	d3.put()
+}

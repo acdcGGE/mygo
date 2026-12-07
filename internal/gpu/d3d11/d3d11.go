@@ -268,9 +268,7 @@ type texture struct {
 	w, h      int
 	gen, ver  uint64
 	lastFrame uint64
-	// source belongs to uploads of RGBA images. Holding it weakly lets
-	// an idle renderer recognize textures that cannot be used again.
-	source weak.Pointer[scene.Image]
+	source    weak.Pointer[scene.Image]
 }
 
 // canvasTexture is the texture a canvas (scene.NewCanvas) is drawn into,
@@ -2015,11 +2013,14 @@ const sweepEvery = 120
 func (r *Renderer) TrimIdleImages() {
 	removed := false
 	for id, t := range r.images {
-		if t.chroma == nil && t.source.Value() == nil {
+		if t.source.Value() == nil {
 			freeTexture(t)
 			delete(r.images, id)
 			removed = true
 		}
+	}
+	if r.sweepShared(false) {
+		removed = true
 	}
 	if removed {
 		// Direct3D can defer destruction until more work is submitted.

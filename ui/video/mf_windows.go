@@ -23,15 +23,13 @@ import (
 )
 
 // On Windows, Media Foundation plays the video: an IMFMediaEngine in
-// frame-server mode, which decodes on a Direct3D 11 device of the
-// engine's own (in hardware, through DXVA, where the GPU has it), plays
+// frame-server mode, which decodes on a Direct3D 11 video device the
+// engines share (in hardware, through DXVA, where the GPU has it), plays
 // the sound and keeps the clock. As each frame of the window builds, the
 // engine converts the picture due into a texture in BGRA of a ring of
 // three (TransferVideoFrame, a copy on the GPU), each shared with the
 // window's device by an NT handle and ordered by a keyed mutex (key 0),
-// which the renderer opens once and reads where it is. The engine's
-// events reach Go through one COM object, made once, that wakes the
-// window.
+// which the renderer opens once and reads where it is.
 
 const ringSize = 3
 
@@ -200,11 +198,14 @@ const (
 
 	multithreadSetProtected = 5
 
-	devCreateTexture2D     = 5
-	devGetImmediateContext = 40
-	ctxMap                 = 14
-	ctxUnmap               = 15
-	ctxCopyResource        = 47
+	devCreateTexture2D        = 5
+	devGetDeviceRemovedReason = 39
+	devGetImmediateContext    = 40
+	ctxMap                    = 14
+	ctxUnmap                  = 15
+	ctxCopyResource           = 47
+	ctxClearState             = 110
+	ctxFlush                  = 111
 
 	keyedAcquireSync = 8
 	keyedReleaseSync = 9
@@ -290,14 +291,15 @@ func loadMediaFoundation() error {
 		notifyVtbl = [4]uintptr{
 			syscall.NewCallback(notifyQueryInterface),
 			syscall.NewCallback(notifyAddRef),
-			syscall.NewCallback(notifyAddRef), // Release: the engine frees it
+			syscall.NewCallback(notifyRelease),
 			syscall.NewCallback(notifyEvent),
 		}
 		if procMFCreateProxyLocator.Find() == nil && procPSCreateMemoryPropertyStore.Find() == nil {
+			staticRef := syscall.NewCallback(staticAddRef)
 			directProxyVtbl = [4]uintptr{
 				syscall.NewCallback(directProxyQueryInterface),
-				notifyVtbl[1], // AddRef and Release: it lives for good
-				notifyVtbl[1],
+				staticRef,
+				staticRef,
 				syscall.NewCallback(directProxyLocator),
 			}
 			if p, _, _ := procCoTaskMemAlloc.Call(unsafe.Sizeof(uintptr(0))); p != 0 {
@@ -369,34 +371,148 @@ func directProxyLocator(this, protocol, out uintptr) uintptr {
 	return hr
 }
 
+type notifyObject struct {
+	vtbl uintptr
+	id   uint64
+	refs atomic.Int32
+}
+
+func newNotify(id uint64) (uintptr, error) {
+	n, _, _ := procCoTaskMemAlloc.Call(unsafe.Sizeof(notifyObject{}))
+	if n == 0 {
+		return 0, errors.New("video: out of memory")
+	}
+	obj := (*notifyObject)(cptr(n))
+	*obj = notifyObject{vtbl: uintptr(unsafe.Pointer(&notifyVtbl)), id: id}
+	obj.refs.Store(1)
+	return n, nil
+}
+
+func staticAddRef(this uintptr) uintptr { return 1 }
+
 func notifyQueryInterface(this, riid, out uintptr) uintptr {
 	g := *(*guid)(cptr(riid))
 	if g == iidIUnknown || g == iidIMFMediaEngineNotify {
 		*(*uintptr)(cptr(out)) = this
+		notifyAddRef(this)
 		return 0
 	}
 	*(*uintptr)(cptr(out)) = 0
 	return 0x80004002 // E_NOINTERFACE
 }
 
-func notifyAddRef(this uintptr) uintptr { return 1 }
+func notifyAddRef(this uintptr) uintptr {
+	return uintptr((*notifyObject)(cptr(this)).refs.Add(1))
+}
+
+func notifyRelease(this uintptr) uintptr {
+	n := (*notifyObject)(cptr(this)).refs.Add(-1)
+	if n == 0 {
+		procCoTaskMemFree.Call(this)
+	}
+	return uintptr(n)
+}
 
 func notifyEvent(this, event, param1, param2 uintptr) uintptr {
-	id := *(*uint64)(cptr(this + unsafe.Sizeof(uintptr(0))))
+	id := (*notifyObject)(cptr(this)).id
 	if v, ok := engines.Load(id); ok {
 		v.(*mfEngine).event(uint32(event), param1, uint32(param2))
 	}
 	return 0
 }
 
+type videoDevice struct {
+	ctxMu             sync.Mutex
+	dev, ctx, manager uintptr
+	mt                uintptr
+	refs              int
+}
+
+var videoPool struct {
+	sync.Mutex
+	cur *videoDevice
+}
+
+var videoDeviceRemoved = func(dev uintptr) bool {
+	return call(dev, devGetDeviceRemovedReason) != 0
+}
+
+func acquireVideoDevice() (*videoDevice, error) {
+	videoPool.Lock()
+	defer videoPool.Unlock()
+	d := videoPool.cur
+	if d != nil && videoDeviceRemoved(d.dev) {
+		videoPool.cur = nil
+		d.refs--
+		stale := d
+		d = nil
+		if stale.refs == 0 {
+			defer stale.freeNative()
+		}
+	}
+	if d == nil {
+		dev, ctx, _, err := device.NewForVideo()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+		}
+		d = &videoDevice{dev: dev, ctx: ctx, refs: 1}
+		if !failed(call(dev, comQueryInterface, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&d.mt)))) {
+			call(d.mt, multithreadSetProtected, 1)
+		}
+		var token uint32
+		if hr, _, _ := procMFCreateDXGIDeviceManager.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&d.manager))); failed(hr) {
+			d.freeNative()
+			return nil, fmt.Errorf("video: MFCreateDXGIDeviceManager: %#x", uint32(hr))
+		}
+		if hr := call(d.manager, managerResetDevice, dev, uintptr(token)); failed(hr) {
+			d.freeNative()
+			return nil, fmt.Errorf("video: IMFDXGIDeviceManager.ResetDevice: %#x", uint32(hr))
+		}
+		videoPool.cur = d
+	}
+	d.refs++
+	return d, nil
+}
+
+func (d *videoDevice) put() {
+	videoPool.Lock()
+	d.refs--
+	zero := d.refs == 0
+	videoPool.Unlock()
+	if zero {
+		d.freeNative()
+	}
+}
+
+func (d *videoDevice) flush() {
+	d.ctxMu.Lock()
+	if d.ctx != 0 {
+		call(d.ctx, ctxFlush)
+	}
+	d.ctxMu.Unlock()
+}
+
+func (d *videoDevice) freeNative() {
+	d.ctxMu.Lock()
+	if d.ctx != 0 {
+		call(d.ctx, ctxClearState)
+		call(d.ctx, ctxFlush)
+	}
+	free(&d.manager)
+	free(&d.mt)
+	free(&d.ctx)
+	free(&d.dev)
+	d.ctxMu.Unlock()
+}
+
 // mfEngine plays a video with an IMFMediaEngine.
 type mfEngine struct {
-	id                    uint64
-	engine, ex            uintptr // IMFMediaEngine, IMFMediaEngineEx
-	notify                uintptr // the IMFMediaEngineNotify, CoTaskMemAlloc'd
-	dev, ctx, manager, mt uintptr
-	staging               uintptr // for reading a picture back (RGBA)
-	stagingW, stagingH    int
+	id                 uint64
+	engine, ex         uintptr // IMFMediaEngine, IMFMediaEngineEx
+	notify             uintptr // the IMFMediaEngineNotify, CoTaskMemAlloc'd
+	vdev               *videoDevice
+	staging            uintptr // for reading a picture back (RGBA)
+	stagingW, stagingH int
 
 	// ring are the shared textures the engine converts pictures into:
 	// shown the one Frame last returned, -1 for none.
@@ -458,27 +574,12 @@ func newEngine(s source) (media.Engine, error) {
 		}
 	}()
 	var err error
-	if e.dev, e.ctx, _, err = device.NewForVideo(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	if e.vdev, err = acquireVideoDevice(); err != nil {
+		return nil, err
 	}
-	// The engine decodes on the device from threads of its own.
-	if !failed(call(e.dev, comQueryInterface, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&e.mt)))) {
-		call(e.mt, multithreadSetProtected, 1)
+	if e.notify, err = newNotify(e.id); err != nil {
+		return nil, err
 	}
-	var token uint32
-	if hr, _, _ := procMFCreateDXGIDeviceManager.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&e.manager))); failed(hr) {
-		return nil, fmt.Errorf("video: MFCreateDXGIDeviceManager: %#x", uint32(hr))
-	}
-	if hr := call(e.manager, managerResetDevice, e.dev, uintptr(token)); failed(hr) {
-		return nil, fmt.Errorf("video: IMFDXGIDeviceManager.ResetDevice: %#x", uint32(hr))
-	}
-	n, _, _ := procCoTaskMemAlloc.Call(2 * unsafe.Sizeof(uintptr(0)))
-	if n == 0 {
-		return nil, errors.New("video: out of memory")
-	}
-	e.notify = n
-	*(*uintptr)(cptr(n)) = uintptr(unsafe.Pointer(&notifyVtbl))
-	*(*uint64)(cptr(n + unsafe.Sizeof(uintptr(0)))) = e.id
 	engines.Store(e.id, e)
 
 	var attrs, factory uintptr
@@ -487,7 +588,7 @@ func newEngine(s source) (media.Engine, error) {
 	}
 	defer free(&attrs)
 	call(attrs, attrSetUnknown, uintptr(unsafe.Pointer(&mfMediaEngineCallback)), e.notify)
-	call(attrs, attrSetUnknown, uintptr(unsafe.Pointer(&mfMediaEngineDXGIManager)), e.manager)
+	call(attrs, attrSetUnknown, uintptr(unsafe.Pointer(&mfMediaEngineDXGIManager)), e.vdev.manager)
 	const formatB8G8R8A8Unorm = 87
 	call(attrs, attrSetUINT32, uintptr(unsafe.Pointer(&mfMediaEngineVideoOutputFormat)), formatB8G8R8A8Unorm)
 	// A server on this computer, such as an app's own that relays the
@@ -751,7 +852,7 @@ func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
 	)
 	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
 		Usage: usageDefault, BindFlags: bindShaderResource | bindRenderTarget, MiscFlags: miscSharedKeyedMutex | miscSharedNTHandle}
-	if failed(call(e.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&f.tex)))) {
+	if failed(call(e.vdev.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&f.tex)))) {
 		f.tex = 0
 		return false
 	}
@@ -785,16 +886,18 @@ func (e *mfEngine) freeFrame(f *sharedFrame) {
 // CPU renderer, through a staging texture.
 func (e *mfEngine) readBack(i int, dst []byte) []byte {
 	f := &e.ring[i]
-	if e.closed || f.tex == 0 {
+	if e.closed || f.tex == 0 || e.vdev == nil {
 		return nil
 	}
+	e.vdev.ctxMu.Lock()
+	defer e.vdev.ctxMu.Unlock()
 	w, h := f.w, f.h
 	if e.staging == 0 || e.stagingW != w || e.stagingH != h {
 		free(&e.staging)
 		const usageStaging, cpuAccessRead = 3, 0x20000
 		desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: 87, SampleCount: 1,
 			Usage: usageStaging, CPUAccessFlags: cpuAccessRead}
-		if failed(call(e.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&e.staging)))) {
+		if failed(call(e.vdev.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&e.staging)))) {
 			e.staging = 0
 			return nil
 		}
@@ -803,17 +906,17 @@ func (e *mfEngine) readBack(i int, dst []byte) []byte {
 	if hr := call(f.mutex, keyedAcquireSync, 0, 1000); failed(hr) || hr == 0x102 {
 		return nil
 	}
-	call(e.ctx, ctxCopyResource, e.staging, f.tex)
+	call(e.vdev.ctx, ctxCopyResource, e.staging, f.tex)
 	call(f.mutex, keyedReleaseSync, 0)
 	var mapped struct {
 		data               uintptr
 		rowPitch, depthPit uint32
 	}
 	const mapRead = 1
-	if failed(call(e.ctx, ctxMap, e.staging, 0, mapRead, 0, uintptr(unsafe.Pointer(&mapped)))) {
+	if failed(call(e.vdev.ctx, ctxMap, e.staging, 0, mapRead, 0, uintptr(unsafe.Pointer(&mapped)))) {
 		return nil
 	}
-	defer call(e.ctx, ctxUnmap, e.staging, 0)
+	defer call(e.vdev.ctx, ctxUnmap, e.staging, 0)
 	n := 4 * w * h
 	if cap(dst) < n {
 		dst = make([]byte, n)
@@ -955,15 +1058,22 @@ func (e *mfEngine) release() {
 	free(&e.engine)
 	engines.Delete(e.id)
 	if e.notify != 0 {
-		procCoTaskMemFree.Call(e.notify)
+		notifyRelease(e.notify)
 		e.notify = 0
 	}
+	hadFrames := e.staging != 0
 	for i := range e.ring {
+		if e.ring[i].tex != 0 {
+			hadFrames = true
+		}
 		e.freeFrame(&e.ring[i])
 	}
 	free(&e.staging)
-	free(&e.manager)
-	free(&e.mt)
-	free(&e.ctx)
-	free(&e.dev)
+	if e.vdev != nil {
+		if hadFrames {
+			e.vdev.flush()
+		}
+		e.vdev.put()
+		e.vdev = nil
+	}
 }

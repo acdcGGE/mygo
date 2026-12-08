@@ -553,10 +553,21 @@ type mfEngine struct {
 	closed          bool
 	// start is where the video begins (startOf), in place of 0.
 	start time.Duration
-	// life is held by loopBack as it calls the engine, and by Close as it
-	// frees it.
+	// life is held by loopBack and tickUnseen as they call the engine, and
+	// by Close as it frees it.
 	life sync.RWMutex
+
+	// pulled is when Frame last asked the engine for a picture (UnixNano),
+	// and tickMu orders its asking with tickUnseen's. playing tells Play
+	// came after any Pause, and unseen that tickUnseen runs (both under mu).
+	pulled          atomic.Int64
+	tickMu          sync.Mutex
+	playing, unseen bool
 }
+
+// unseenTick is how often a playing video no window asks for pictures is
+// ticked (tickUnseen).
+const unseenTick = 100 * time.Millisecond
 
 // sharedFrame is a texture of the ring, and its surface.
 type sharedFrame struct {
@@ -758,7 +769,10 @@ func (e *mfEngine) SetWake(wake func()) {
 func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	changed := false
 	var pts int64
+	e.tickMu.Lock()
+	e.pulled.Store(time.Now().UnixNano())
 	fresh := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts))) == 0 // S_OK: a new picture
+	e.tickMu.Unlock()
 	e.mu.Lock()
 	landed, to, stepped, since := e.landed, e.seekTo, e.stepped, e.seekSince
 	e.mu.Unlock()
@@ -1011,11 +1025,62 @@ func (e *mfEngine) Play() {
 	if e.state == media.Ended {
 		e.state = media.Ready
 	}
+	start := !e.unseen
+	e.playing, e.unseen = true, true
 	e.mu.Unlock()
 	call(e.engine, enginePlay)
+	if start {
+		go e.tickUnseen()
+	}
 }
 
-func (e *mfEngine) Pause() { call(e.engine, enginePause) }
+// tickUnseen ticks the engine while it plays and no window asks it for
+// pictures: one hidden, minimized or covered builds no frame. In
+// frame-server mode Media Foundation lets go of a picture only as it is
+// ticked (OnVideoStreamTick); not ticked, its decoder stands with the
+// pictures due, and as the window shows again, after 15 s out of sight, a
+// video with sound shows 1 picture in 5 for 4 s, and one without, as the
+// picture of sound played apart (#372, #313), stands for good (measured
+// on Windows 11 22621). Ticked every 0.1 s, without a picture converted,
+// either shows every picture at once. It returns once the engine pauses
+// or closes.
+func (e *mfEngine) tickUnseen() {
+	t := time.NewTicker(unseenTick)
+	defer t.Stop()
+	for range t.C {
+		if !e.tickOnce() {
+			return
+		}
+	}
+}
+
+// tickOnce ticks the engine unless a window asked it for a picture lately,
+// and tells whether it plays on.
+func (e *mfEngine) tickOnce() bool {
+	e.life.RLock()
+	defer e.life.RUnlock()
+	e.mu.Lock()
+	if e.closed || !e.playing {
+		e.unseen = false
+		e.mu.Unlock()
+		return false
+	}
+	e.mu.Unlock()
+	e.tickMu.Lock()
+	if time.Since(time.Unix(0, e.pulled.Load())) >= 2*unseenTick {
+		var pts int64
+		call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+	}
+	e.tickMu.Unlock()
+	return true
+}
+
+func (e *mfEngine) Pause() {
+	e.mu.Lock()
+	e.playing = false
+	e.mu.Unlock()
+	call(e.engine, enginePause)
+}
 
 func (e *mfEngine) Seek(d time.Duration) {
 	e.reseek, e.resought = false, 0

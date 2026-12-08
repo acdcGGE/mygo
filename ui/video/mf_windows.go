@@ -623,6 +623,10 @@ func newEngine(s source) (media.Engine, error) {
 		if err := e.setData(s.data); err != nil {
 			return nil, err
 		}
+	} else if rs := openRangeStream(s.url); rs != nil {
+		if err := e.setStream(rs, s.url); err != nil {
+			return nil, err
+		}
 	} else {
 		// Media Foundation reads the percent-escapes of a file: URL as
 		// bytes of the system's code page, not UTF-8, so a file whose path
@@ -657,11 +661,6 @@ func (e *mfEngine) setData(data []byte) error {
 		return errors.New("video: out of memory")
 	}
 	defer free(&stream)
-	var bs uintptr
-	if hr, _, _ := procMFCreateMFByteStreamOnStream.Call(stream, uintptr(unsafe.Pointer(&bs))); failed(hr) {
-		return fmt.Errorf("video: MFCreateMFByteStreamOnStream: %#x", uint32(hr))
-	}
-	defer free(&bs)
 	// The URL names only the type, for the engine to choose its source.
 	name := "data.mp4"
 	if len(data) >= 12 && string(data[4:8]) == "ftyp" && string(data[8:12]) == "qt  " {
@@ -669,6 +668,32 @@ func (e *mfEngine) setData(data []byte) error {
 	} else if len(data) >= 4 && string(data[:4]) == "\x1a\x45\xdf\xa3" {
 		name = "data.webm"
 	}
+	return e.setIStream(stream, name)
+}
+
+// setStream has the engine read the video at url through s (rangeStream).
+func (e *mfEngine) setStream(s *rangeStream, url string) error {
+	if e.ex == 0 {
+		s.close()
+		return fmt.Errorf("%w: no IMFMediaEngineEx", ErrUnsupported)
+	}
+	stream, err := newStreamObject(s)
+	if err != nil {
+		s.close()
+		return err
+	}
+	defer free(&stream)
+	return e.setIStream(stream, url)
+}
+
+// setIStream has the engine read the video from an IStream, whose type
+// the extension of name tells.
+func (e *mfEngine) setIStream(stream uintptr, name string) error {
+	var bs uintptr
+	if hr, _, _ := procMFCreateMFByteStreamOnStream.Call(stream, uintptr(unsafe.Pointer(&bs))); failed(hr) {
+		return fmt.Errorf("video: MFCreateMFByteStreamOnStream: %#x", uint32(hr))
+	}
+	defer free(&bs)
 	url := bstr(name)
 	defer procSysFreeString.Call(url)
 	if hr := call(e.ex, engineExSetSourceFromByte, bs, url); failed(hr) {

@@ -4,6 +4,7 @@ package d3d11
 
 import (
 	"unsafe"
+	"weak"
 
 	"github.com/egoist/mygo/internal/scene"
 )
@@ -35,7 +36,8 @@ var (
 // device.
 type sharedTexture struct {
 	texture
-	mutex uintptr // IDXGIKeyedMutex
+	mutex   uintptr // IDXGIKeyedMutex
+	surface weak.Pointer[scene.Surface]
 }
 
 // videoState is what the renderer keeps of frames of video.
@@ -60,7 +62,7 @@ func (r *Renderer) surfaceView(img *scene.Image, s *scene.Surface) uintptr {
 		t = nil
 	}
 	if t == nil {
-		t = &texture{chroma: &texture{}}
+		t = &texture{chroma: &texture{}, source: weak.Make(img)}
 		if r.planeTexture(t, img.W, img.H, formatR8Unorm, s.Planes[0]) != nil ||
 			r.planeTexture(t.chroma, cw, ch, formatR8G8Unorm, s.Planes[1]) != nil {
 			freeTexture(t)
@@ -108,7 +110,7 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 			v.device1 = 0
 			return 0
 		}
-		t = &sharedTexture{}
+		t = &sharedTexture{surface: weak.Make(s)}
 		if failed(call(v.device1, devOpenSharedResource1, s.Native, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&t.tex)))) {
 			return 0
 		}
@@ -130,6 +132,9 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 			return 0
 		}
 		v.acquired = append(v.acquired, t.mutex)
+	}
+	if t.surface.Value() != s {
+		t.surface = weak.Make(s)
 	}
 	t.lastFrame = r.frame
 	return t.srv
@@ -153,19 +158,21 @@ func (r *Renderer) releaseShared() {
 	r.video.acquired = r.video.acquired[:0]
 }
 
-// sweepShared closes the shared textures no frame read for a while.
-func (r *Renderer) sweepShared(all bool) {
+func (r *Renderer) sweepShared(all bool) bool {
+	removed := false
 	for key, t := range r.video.shared {
-		if all || r.frame-t.lastFrame > 240 {
+		if all || r.frame-t.lastFrame > 240 || t.surface.Value() == nil {
 			free(&t.mutex)
 			free(&t.srv)
 			free(&t.tex)
 			delete(r.video.shared, key)
+			removed = true
 		}
 	}
 	if all {
 		free(&r.video.device1)
 	}
+	return removed
 }
 
 // freeTexture frees an image's texture, and its chroma's.

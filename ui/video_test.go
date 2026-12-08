@@ -389,9 +389,9 @@ func TestVideoDropsLateFrames(t *testing.T) {
 	wait.Until(t, "the decoder to close", d.closed.Load)
 }
 
-// TestVideoReduceMotion checks that a video shows its first frame while
-// the desktop asks for less motion, decoding and asking for nothing more,
-// and that it goes on from where it stood once the desktop no longer asks.
+// TestVideoReduceMotion checks that a decoder's video, an animated picture
+// such as a GIF, keeps playing while the desktop asks for less motion: this
+// fork shows 动图 moving whatever that preference says.
 func TestVideoReduceMotion(t *testing.T) {
 	p := newVideo(t, videoRed, videoGreen, videoBlue)
 	tt := coreNewTester(func(c *context) {}, 40, 40)
@@ -399,31 +399,14 @@ func TestVideoReduceMotion(t *testing.T) {
 	tt.rt.view = func(c *context) { coreVideo(c, p).Size(16, 16).Fit(FillBox) }
 	tt.Frame()
 	shows := func() color.RGBA { return tt.Image().RGBAAt(8, 8) }
-	tt.Advance(time.Second)
-	if got := shows(); got != videoRed || p.frames != nil || tt.FramePending() || !tt.h.afterAt.IsZero() {
-		t.Fatalf("less motion: %v, decoding %v, asked for a frame %v, After due %v", got, p.frames != nil, tt.FramePending(), tt.h.afterAt)
-	}
-
-	// Less motion asked for as it plays: the first frame, then where it
-	// stood.
-	tt.SetPreferences(Preferences{})
 	decodedAhead(t, p, 2)
 	tt.Advance(100 * time.Millisecond)
 	if got := shows(); got != videoGreen {
-		t.Fatalf("playing: %v", got)
-	}
-	tt.SetPreferences(Preferences{ReduceMotion: true})
-	if got := shows(); got != videoRed || !tt.h.afterAt.IsZero() {
-		t.Fatalf("less motion while playing: %v, After due %v", got, tt.h.afterAt)
-	}
-	tt.Advance(time.Second)
-	tt.SetPreferences(Preferences{})
-	if got := shows(); got != videoGreen {
-		t.Fatalf("motion again: %v", got)
+		t.Fatalf("less motion keeps it playing: %v", got)
 	}
 	tt.Advance(100 * time.Millisecond)
 	if got := shows(); got != videoBlue {
-		t.Fatalf("motion again, the next frame: %v", got)
+		t.Fatalf("less motion, the next frame: %v", got)
 	}
 }
 

@@ -3,7 +3,10 @@
 package video
 
 import (
+	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -37,5 +40,121 @@ func TestIsLoopback(t *testing.T) {
 		if got := isLoopback(url); got != want {
 			t.Errorf("isLoopback(%q) = %v, want %v", url, got, want)
 		}
+	}
+}
+
+func TestNotifyReferenceCountOutlivesEngine(t *testing.T) {
+	if err := loadMediaFoundation(); err != nil {
+		t.Skip(err)
+	}
+	const comAddRef, comEventNotify = 1, 3
+	n, err := newNotify(9001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queried uintptr
+	if hr := call(n, comQueryInterface, uintptr(unsafe.Pointer(&iidIMFMediaEngineNotify)), uintptr(unsafe.Pointer(&queried))); failed(hr) || queried != n {
+		t.Fatalf("QueryInterface hr=%#x ptr=%#x, want %#x", uint32(hr), queried, n)
+	}
+	if got := call(n, comAddRef); got != 3 {
+		t.Fatalf("AddRef = %d, want 3", got)
+	}
+	if got := notifyRelease(n); got != 2 {
+		t.Fatalf("engine release = %d, want 2", got)
+	}
+	if hr := call(n, comEventNotify, eventEnded, 0, 0); hr != 0 {
+		t.Fatalf("late EventNotify hr=%#x, want 0", uint32(hr))
+	}
+	if got := call(n, comRelease); got != 1 {
+		t.Fatalf("first async Release = %d, want 1", got)
+	}
+	if got := call(n, comRelease); got != 0 {
+		t.Fatalf("final async Release = %d, want 0", got)
+	}
+}
+
+func TestSharedVideoDeviceReusedAndRetiredOnRemoval(t *testing.T) {
+	if err := loadMediaFoundation(); err != nil {
+		t.Skip(err)
+	}
+	d1, err := acquireVideoDevice()
+	if err != nil {
+		t.Skip(err)
+	}
+	firstDev := d1.dev
+	d1.put()
+
+	d2, err := acquireVideoDevice()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2 != d1 || d2.dev != firstDev {
+		t.Fatalf("sequential acquire created a new device (%p/%#x vs %p/%#x)", d2, d2.dev, d1, firstDev)
+	}
+
+	prev := videoDeviceRemoved
+	videoDeviceRemoved = func(uintptr) bool { return true }
+	defer func() { videoDeviceRemoved = prev }()
+
+	d3, err := acquireVideoDevice()
+	if err != nil {
+		d2.put()
+		t.Fatal(err)
+	}
+	videoDeviceRemoved = prev
+	if d3 == d2 || d3.dev == firstDev {
+		t.Fatal("removed video device was not replaced")
+	}
+	if d2.dev == 0 {
+		t.Fatal("retired video device freed while d2 still held it")
+	}
+	d2.put()
+	if d2.dev != 0 {
+		t.Fatal("retired video device was not freed after last holder released it")
+	}
+	d3.put()
+}
+
+// A seek the engine drops leaves the position the picture's: it held the
+// time sought for good, which no eventSeeked came to let go of, and a
+// player's bar and danmaku followed that while the picture played on
+// (#310). Media Foundation drops a seek without a word where the source has
+// no time to seek to (MPEG-TS over HTTP of no known length, GetSeekable
+// empty); which streams it finds so varies, so the test drops one itself:
+// the seek Seek notes, with no SetCurrentTime for it.
+func TestDroppedSeekPositionFollowsPicture(t *testing.T) {
+	if err := loadMediaFoundation(); err != nil {
+		t.Skip(err)
+	}
+	path, err := filepath.Abs("testdata/rgb.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	en, err := newEngine(source{url: fileURL(path), path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := en.(*mfEngine)
+	defer e.Close()
+	e.Play()
+	picture := func(what string) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if _, changed, _ := e.Frame(time.Now()); changed {
+				return
+			}
+		}
+		t.Fatalf("no picture %s", what)
+	}
+	picture("at the start")
+	const to = time.Second
+	e.mu.Lock()
+	e.seekTo, e.seekSince = to, time.Now()
+	e.mu.Unlock()
+	picture("after the seek")
+	if pos := e.Position(); pos > to-200*time.Millisecond {
+		t.Errorf("position %v after a seek to %v the engine dropped, want the picture's", pos, to)
 	}
 }

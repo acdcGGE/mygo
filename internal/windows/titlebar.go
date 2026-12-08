@@ -82,8 +82,11 @@ type captionBar struct {
 	// hot is the index of the button under the pointer and pressed that of
 	// the button pressed, or -1.
 	hot, pressed int
-	tracking     bool // TrackMouseEvent asked for WM_NCMOUSELEAVE
+	tracking     bool // TrackMouseEvent asked for WM_NCMOUSELEAVE: the pointer is over the buttons
 	active       bool // the window is the active window
+	// autoHide conceals the buttons while the pointer is away from them
+	// (SetWindowButtonsAutoHide).
+	autoHide bool
 	// snap is a window over the maximize button the content draws itself
 	// (SetMaximizeButton), 0 until it says where; snapRect is where, in
 	// DIPs, and snapPressed tells that the content has a press from it.
@@ -226,6 +229,21 @@ func (c *captionBar) setHot(i int) {
 	}
 }
 
+// concealed reports whether the buttons paint nothing: they hide while the
+// pointer is away from them, and keep taking it, which brings them back.
+func (c *captionBar) concealed() bool {
+	return c.autoHide && !c.tracking && c.pressed < 0
+}
+
+// SetWindowButtonsAutoHide hides the window controls while the pointer is
+// away from them, or shows them for good.
+func (w *window) SetWindowButtonsAutoHide(on bool) {
+	if c := w.caption; c != nil && c.autoHide != on {
+		c.autoHide = on
+		c.paint()
+	}
+}
+
 // indexAt returns the index of the button at the screen position of a
 // non-client mouse message, or -1.
 func (c *captionBar) indexAt(lp uintptr) int {
@@ -277,13 +295,18 @@ func (c *captionBar) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, b
 		}
 		return htClient, true
 	case wmNCMouseMove:
-		c.setHot(c.indexAt(lp))
 		if !c.tracking {
 			tme := trackMouseEvent{Flags: tmeLeave | tmeNonClient, Track: hwnd}
 			tme.Size = uint32(unsafe.Sizeof(tme))
 			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			c.tracking = true
+			if c.autoHide {
+				// Concealed until now: the pointer brings them back.
+				c.hot = -1
+				c.paint()
+			}
 		}
+		c.setHot(c.indexAt(lp))
 		// DefWindowProc brings the snap layouts over HTMAXBUTTON.
 		return 0, false
 	case wmNCMouseLeave, wmMouseLeave:
@@ -314,9 +337,6 @@ func (c *captionBar) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, b
 	return 0, false
 }
 
-// rgba is a color with straight alpha.
-type rgba struct{ r, g, b, a uint8 }
-
 // Windows 11's close button is red on hover, and Windows 10's a brighter red.
 var (
 	closeRed11 = rgba{0xC4, 0x2B, 0x1C, 0xFF}
@@ -327,14 +347,13 @@ var (
 // Windows' own: the glyph in the appearance's text color, fainter while the
 // window is inactive or the button disabled; on hover and press a backplate
 // of the glyph's color at 10% and 20%, or red behind a white glyph for
-// close. At rest the backplate is all but transparent, which keeps the
-// buttons' window taking the mouse there.
+// close. At rest the backplate is restBack.
 func (c *captionBar) colors(i int, b captionButton, dark, fluent bool) (back, fore rgba) {
 	fore = rgba{0, 0, 0, 0xE4}
 	if dark {
 		fore = rgba{0xFF, 0xFF, 0xFF, 0xFF}
 	}
-	back = rgba{0, 0, 0, 1}
+	back = restBack
 	red := closeRed10
 	if fluent {
 		red = closeRed11
@@ -356,15 +375,6 @@ func (c *captionBar) colors(i int, b captionButton, dark, fluent bool) (back, fo
 		fore.a = 0x72
 	}
 	return back, fore
-}
-
-// over lays a glyph color of coverage cov (0 to 255) over a backplate, and
-// returns the premultiplied BGRA pixel that UpdateLayeredWindow takes.
-func over(fore rgba, cov uint32, back rgba) uint32 {
-	fa := uint32(fore.a) * cov / 255
-	ba := uint32(back.a) * (255 - fa) / 255
-	channel := func(f, b uint8) uint32 { return (uint32(f)*fa + uint32(b)*ba) / 255 }
-	return (fa+ba)<<24 | channel(fore.r, back.r)<<16 | channel(fore.g, back.g)<<8 | channel(fore.b, back.b)
 }
 
 // paint draws the buttons for the window's state and appearance into their
@@ -413,14 +423,10 @@ func (c *captionBar) paint() {
 	procGdiFlush.Call()
 
 	dark := w.buttonsDark()
+	pl, concealed := buttonPlate(bw, height, dpi), c.concealed()
 	for i, b := range c.shown {
 		back, fore := c.colors(i, b, dark, face.fluent)
-		for y := int32(0); y < height; y++ {
-			row := y * width
-			for x := int32(i) * bw; x < int32(i+1)*bw; x++ {
-				px[row+x] = over(fore, mask.px[row+x]&0xFF, back)
-			}
-		}
+		buttonPixels(px, mask.px, width, int32(i)*bw, int32(i+1)*bw, height, back, fore, pl, concealed)
 	}
 	if c.comp != nil {
 		c.comp.show(px, width, height)

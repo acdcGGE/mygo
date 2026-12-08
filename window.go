@@ -1480,6 +1480,21 @@ func (w *Window) SetInputRegion(rects []Rectangle) {
 	})
 }
 
+// SetWindowButtonsAutoHide hides the minimize, maximize and close buttons of
+// a window with a hidden title bar while the pointer is away from them, as
+// over a video playing picture-only, and shows them as it comes over them:
+// they keep their place, their clicks and Windows 11's snap layouts.
+// SetWindowButtonsAutoHide(false) shows them for good again. It works on
+// Windows, which draws the buttons; elsewhere, where the system does, it
+// does nothing.
+func (w *Window) SetWindowButtonsAutoHide(on bool) {
+	w.do(func(n platform.Window) {
+		if n, ok := n.(platform.WindowButtonsAutoHideWindow); ok {
+			n.SetWindowButtonsAutoHide(on)
+		}
+	})
+}
+
 // SetActiveAppearance keeps the window drawn as active, the key window of
 // the app in front, while it is not (macOS): its controls and material keep
 // their active look, as the clear Liquid Glass (VibrancyGlassClear) stays

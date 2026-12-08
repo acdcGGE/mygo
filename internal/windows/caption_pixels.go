@@ -56,11 +56,16 @@ func (p plate) cover(x, y int32) float64 {
 // buttonPixels paints a button in the columns x0 to x1 of px, rows width
 // pixels long and height of them: its glyph, whose coverage is the low byte
 // of glyph's pixels, in fore, over the backplate back inside pl, at rest
-// outside it.
-func buttonPixels(px, glyph []uint32, width, x0, x1, height int32, back, fore rgba, pl plate) {
+// outside it. A concealed button paints nothing but the rest backplate,
+// which still takes the mouse.
+func buttonPixels(px, glyph []uint32, width, x0, x1, height int32, back, fore rgba, pl plate, concealed bool) {
 	for y := range height {
 		row := y * width
 		for x := x0; x < x1; x++ {
+			if concealed {
+				px[row+x] = over(fore, 0, restBack)
+				continue
+			}
 			b := restBack
 			if back.a > restBack.a {
 				if cov := pl.cover(x-x0, y); cov > 0 {

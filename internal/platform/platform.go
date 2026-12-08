@@ -187,6 +187,13 @@ type InputRegionWindow interface {
 	SetInputRegion(region []Rect)
 }
 
+// WindowButtonsAutoHideWindow is a window whose backend draws the window
+// controls of its hidden title bar (Windows): SetWindowButtonsAutoHide(true)
+// hides them while the pointer is away from them.
+type WindowButtonsAutoHideWindow interface {
+	SetWindowButtonsAutoHide(on bool)
+}
+
 // ThumbButton is a button of a thumbnail toolbar (ThumbBarWindow): the core
 // resolves the buttons of the public SetThumbBar into these, in the order
 // the shell reports a click by (the button's index). Icon is always the

@@ -3,6 +3,8 @@
 package darwin
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -2003,10 +2005,20 @@ func (w *window) CallAsyncFunction(body string, cb func(string, error)) {
 		cb("", errors.New("mygo: Eval requires macOS 11 or later"))
 		return
 	}
+	throwing := webKitConvertsWithJSC()
+	if throwing {
+		body = evalThrowing(body)
+	}
 	withPool(func() {
 		blk := newBlock(func(_ objc.Block, result id, err id) {
 			if err != 0 {
-				cb("", nsError(err))
+				err := nsError(err)
+				if throwing {
+					res, err := evalResult(err)
+					cb(res, err)
+					return
+				}
+				cb("", err)
 				return
 			}
 			cb(goString(result), nil)
@@ -2015,6 +2027,37 @@ func (w *window) CallAsyncFunction(body string, cb func(string, error)) {
 		send(w.web, "callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:",
 			uintptr(nsString(body)), 0, 0, uintptr(send(class("WKContentWorld"), "pageWorld")), uintptr(blk))
 	})
+}
+
+// evalMark brackets the result of a function that CallAsyncFunction runs,
+// which the function throws rather than returns where WebKit turns a
+// returned value into an Objective-C object with JavaScriptCore on the
+// main thread, as it does script messages (webKitConvertsWithJSC): it
+// hands over the message of an exception as a string. It is the
+// process's own, out of reach of the page's scripts, which never see the
+// functions MyGo runs.
+var evalMark = func() string {
+	var b [12]byte
+	rand.Read(b[:])
+	return "mygo-eval-" + hex.EncodeToString(b[:]) + ";"
+}()
+
+// evalThrowing wraps the body of an async function to throw its result,
+// a string, between evalMark's.
+func evalThrowing(body string) string {
+	return "const r=await(async()=>{" + body + "\n})();throw " + strconv.Quote(evalMark) + "+r+" + strconv.Quote(evalMark)
+}
+
+// evalResult returns the result an evalThrowing function threw, which is
+// err, or err when the function failed.
+func evalResult(err error) (string, error) {
+	msg := err.Error()
+	i := strings.Index(msg, evalMark)
+	j := strings.LastIndex(msg, evalMark)
+	if i < 0 || j <= i {
+		return "", err
+	}
+	return msg[i+len(evalMark) : j], nil
 }
 
 func (w *window) SetZoom(f float64) { msgSetFloat(w.web, sel("setPageZoom:"), f) }

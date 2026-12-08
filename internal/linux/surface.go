@@ -196,6 +196,10 @@ type surface struct {
 	textInput bool
 	caret     platform.RectF
 	input     platform.TextInputState
+	// focused tells that the area has the keyboard; imFocused that the
+	// input context has the focus, which syncIM keeps to a text input
+	// the content focuses with input methods on.
+	focused, imFocused bool
 	// lastKey is a copy of the last key press, which a context menu the
 	// key opens shows for.
 	lastKey ptr
@@ -760,22 +764,47 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 		s.clientComposition.Reset()
 		gtkIMContextReset(s.im)
 	}
-	// Without input methods, the input context loses the focus, as a
-	// Wayland compositor's input method grabs the keys while it has it,
-	// and keys type the layout's characters (typed), as winit's do.
-	if was, raw := s.rawInput(), active && t.NoInputMethod; raw != was {
-		if raw {
-			gtkIMContextFocusOut(s.im)
-		} else if gtkWidgetHasFocus(s.area) {
-			gtkIMContextFocusIn(s.im)
-		}
-	}
 	s.input = t
 	s.textInput, s.caret = active, caret
 	if active {
 		r := gdkRectangle{X: int32(caret.X), Y: int32(caret.Y), Width: max(int32(caret.W), 1), Height: int32(caret.H + 0.5)}
 		gtkIMContextSetCursorLoc(s.im, &r)
 	}
+	s.syncIM()
+}
+
+// syncIM gives the input context the focus while the area has the keyboard
+// and a text input of the content takes text with input methods on, and
+// takes it back otherwise, once for each change, as GtkEntry has it. With
+// the focus, a Wayland compositor's input method grabs the keys
+// (zwp_text_input_v3): Fcitx 5 hands a held key's repeats back as a release
+// and a press each, so the content saw no key held (#345). Without input
+// methods, keys type the layout's characters (typed), as winit's do.
+func (s *surface) syncIM() {
+	want := s.focused && s.textInput && !s.input.NoInputMethod
+	if want == s.imFocused {
+		return
+	}
+	s.imFocused = want
+	if want {
+		gtkIMContextFocusIn(s.im)
+	} else {
+		gtkIMContextFocusOut(s.im)
+	}
+}
+
+// focusIn and focusOut follow the area's keyboard focus.
+func (s *surface) focusIn() {
+	s.focused = true
+	s.syncIM()
+	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+}
+
+func (s *surface) focusOut() {
+	s.focused = false
+	s.syncIM()
+	s.down.clear()
+	s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
 }
 
 // rawInput reports whether the focused element takes text with input
@@ -1404,18 +1433,13 @@ func initSurfaceCallbacks() {
 	})
 	cbSurfaceFocusIn = purego.NewCallback(func(widget, event, data ptr) bool {
 		if s := b().surfaceOf(data); s != nil {
-			if !s.rawInput() {
-				gtkIMContextFocusIn(s.im)
-			}
-			s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+			s.focusIn()
 		}
 		return false
 	})
 	cbSurfaceFocusOut = purego.NewCallback(func(widget, event, data ptr) bool {
 		if s := b().surfaceOf(data); s != nil {
-			gtkIMContextFocusOut(s.im)
-			s.down.clear()
-			s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+			s.focusOut()
 		}
 		return false
 	})

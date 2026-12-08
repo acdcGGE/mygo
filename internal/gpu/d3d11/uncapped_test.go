@@ -561,9 +561,11 @@ func TestUncappedResizePresentRefused(t *testing.T) {
 // which it does not hold, and held has those held now, which heldCh tells
 // of; overheld counts those it let go itself, after wait.Guard: the main
 // thread waited for them. acceptedAt is when it stopped refusing so, and
-// takenAt when it took a frame after; acceptedFrame and takenFrame are
-// what frame was, the test's count of the frames it began. The calls may
-// come from another goroutine (goAside): fakeMu guards what they change.
+// takenAt when it took a frame after. frame is the test's count of the
+// frames it began: takenFrame is what it was when the frame was taken,
+// and returnedFrame what it was when the main thread ran the end of the
+// call that waited, which the test sets (returned). The calls may come
+// from another goroutine (goAside): fakeMu guards what they change.
 type refusingPresent struct {
 	refuse                    bool
 	hold                      bool
@@ -578,7 +580,7 @@ type refusingPresent struct {
 	overheld                  int
 	frame                     int
 	acceptedAt, takenAt       time.Time
-	acceptedFrame, takenFrame int
+	returnedFrame, takenFrame int
 }
 
 var fakeMu sync.Mutex
@@ -667,9 +669,21 @@ func (p *refusingPresent) wait() {
 	fakeMu.Lock()
 	if p.untilWaits > 0 && p.waited >= p.untilWaits {
 		p.refuse, p.acceptedAt, p.takenAt = false, time.Now(), time.Time{}
-		p.acceptedFrame, p.takenFrame = p.frame, 0
+		p.returnedFrame, p.takenFrame = 0, 0
 	}
 	fakeMu.Unlock()
+}
+
+// returned tells that the main thread ran the end of a call made on
+// another goroutine at the frame'th frame: the renderer then knows it
+// returned. The first such end after Present stopped refusing is the
+// call's that waited.
+func (p *refusingPresent) returned(frame int) {
+	fakeMu.Lock()
+	defer fakeMu.Unlock()
+	if !p.refuse && !p.acceptedAt.IsZero() && p.returnedFrame == 0 {
+		p.returnedFrame = frame
+	}
 }
 
 // releaseHeld lets the calls held in calls (from p.held) return.
@@ -1052,7 +1066,8 @@ func heldGivenUp(t *testing.T, r *Renderer, p *refusingPresent, asked *int) {
 // what the renderer posted, that began while the call was held and
 // returned, which a wait for the call on the main thread would never do:
 // the fake then lets the call go after wait.Guard, and the test fails.
-// Once DXGI takes frames again, the next frame presents, and frames
+// Once DXGI takes frames again, the first frame begun after the
+// renderer ran the end of the call that waited presents, and frames
 // present uncapped again once the swap chain settled. Nothing here
 // measures time: a frame on a busy runner may take long, as WARP's
 // Present on the main thread does (220 ms on Windows ARM64), and still
@@ -1174,7 +1189,11 @@ func refusedThroughSettle(t *testing.T, r *Renderer, p *refusingPresent) {
 		for !woke {
 			select {
 			case f := <-posted:
+				ended := r.asideEnded
 				mainRuns("what the renderer posted", f)
+				if ended != nil && r.asideEnded != ended {
+					p.returned(n)
+				}
 			case <-p.heldCh: // a call waits on another goroutine
 			case <-time.After(wait.Guard):
 				t.Fatalf("%s: what the frame after waits for never happened (waited %v)", kind, wait.Guard)
@@ -1228,7 +1247,10 @@ func refusedThroughSettle(t *testing.T, r *Renderer, p *refusingPresent) {
 	// recovers draws frames of w×h, as an animation does, until frames
 	// present uncapped again, and checks that DXGI took frames again, a
 	// call having waited off the main thread, and that the first frame
-	// after presented. Frames put off for good fail it after wait.Guard.
+	// begun after the renderer learned the call returned presented.
+	// Frames begun before, as the call returns on another goroutine, are
+	// put off, as many as the runner draws meanwhile. Frames put off for
+	// good fail it after wait.Guard.
 	recovers := func(w, h int, refusedAt time.Time) {
 		t.Helper()
 		frames := 0
@@ -1242,9 +1264,9 @@ func refusedThroughSettle(t *testing.T, r *Renderer, p *refusingPresent) {
 			frames++
 		}
 		s := p.state()
-		if s.refuse || s.waitedOnMain != 0 || s.takenAt.IsZero() || s.takenFrame-s.acceptedFrame > 1 {
-			t.Fatalf("%s: recovered: refusing %v, %d calls waited on the main thread, a frame taken %v, %d frames after DXGI took frames again; want none, within the frame after",
-				kind, s.refuse, s.waitedOnMain, !s.takenAt.IsZero(), s.takenFrame-s.acceptedFrame)
+		if s.refuse || s.waitedOnMain != 0 || s.returnedFrame == 0 || s.takenAt.IsZero() || s.takenFrame-s.returnedFrame > 1 {
+			t.Fatalf("%s: recovered: refusing %v, %d calls waited on the main thread, the call that waited returned %v, a frame taken %v, %d frames after it returned; want none, within the frame after",
+				kind, s.refuse, s.waitedOnMain, s.returnedFrame != 0, !s.takenAt.IsZero(), s.takenFrame-s.returnedFrame)
 		}
 		if r.bw != w || r.bh != h || r.w != w || r.h != h {
 			t.Fatalf("%s: recovered: showing %dx%d in %dx%d buffers; want %dx%d, settled", kind, r.w, r.h, r.bw, r.bh, w, h)

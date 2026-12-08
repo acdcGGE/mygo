@@ -5,6 +5,7 @@ package video
 import (
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/netip"
 	"net/url"
@@ -173,6 +174,8 @@ const (
 
 	engineGetError            = 3
 	engineSetSource           = 6
+	engineGetNetworkState     = 8
+	engineGetReadyState       = 14
 	engineIsSeeking           = 15
 	engineGetCurrentTime      = 16
 	engineSetCurrentTime      = 17
@@ -180,6 +183,7 @@ const (
 	engineIsPaused            = 20
 	engineSetDefaultRate      = 22
 	engineSetPlaybackRate     = 24
+	engineGetSeekable         = 26
 	engineIsEnded             = 27
 	enginePlay                = 32
 	enginePause               = 33
@@ -192,6 +196,11 @@ const (
 	engineOnVideoStreamTick   = 44
 	engineExSetSourceFromByte = 45
 	engineExFrameStep         = 51
+	engineExSourceFlags       = 52
+
+	timeRangeGetLength = 3
+	timeRangeGetStart  = 4
+	timeRangeGetEnd    = 5
 
 	errorGetErrorCode    = 3
 	errorGetExtendedCode = 4
@@ -726,8 +735,15 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	var pts int64
 	fresh := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts))) == 0 // S_OK: a new picture
 	e.mu.Lock()
-	landed, to, stepped := e.landed, e.seekTo, e.stepped
+	landed, to, stepped, since := e.landed, e.seekTo, e.stepped, e.seekSince
 	e.mu.Unlock()
+	if fresh && !since.IsZero() && call(e.engine, engineIsSeeking) == 0 {
+		// A new picture with a seek not landed and the engine not
+		// seeking: it landed and its event is on the way, or the engine
+		// dropped it, which it does without a word where the source has
+		// no time to seek to (#310).
+		e.endSeek(since, "")
+	}
 	if landed && (fresh || call(e.engine, engineIsSeeking) == 0) {
 		e.mu.Lock()
 		e.landed = false
@@ -990,7 +1006,62 @@ func (e *mfEngine) seek(d time.Duration) {
 	e.seekTo, e.seekSince, e.landed = d, time.Now(), false
 	e.mu.Unlock()
 	e.pictured = false
-	callSetDouble(e.engine, engineSetCurrentTime, d.Seconds())
+	if hr := callSetDouble(e.engine, engineSetCurrentTime, d.Seconds()); failed(hr) {
+		e.mu.Lock()
+		since := e.seekSince
+		e.mu.Unlock()
+		e.endSeek(since, fmt.Sprintf("SetCurrentTime failed: %#x", uint32(hr)))
+	}
+}
+
+// endSeek lets go of the seek Seek made at since, unless another came or it
+// landed meanwhile: Position is the engine's again, rather than the time
+// sought, which no eventSeeked would ever let go of where the engine did
+// not take the seek. A seek that left the picture far from its time is
+// logged, with what tells the engine's side of it.
+func (e *mfEngine) endSeek(since time.Time, why string) {
+	at := callGetDouble(e.engine, engineGetCurrentTime)
+	e.mu.Lock()
+	if !e.seekSince.Equal(since) {
+		e.mu.Unlock()
+		return
+	}
+	to := e.seekTo
+	e.seekSince = time.Time{}
+	e.mu.Unlock()
+	if why == "" && math.Abs(at-to.Seconds()) < 1 {
+		return // it landed
+	}
+	if why == "" {
+		why = "the engine did not seek"
+	}
+	var flags uint32
+	if e.ex != 0 {
+		call(e.ex, engineExSourceFlags, uintptr(unsafe.Pointer(&flags)))
+	}
+	log.Printf("mygo: Media Foundation did not seek to %v (%s): the video is at %.3fs; ready state %d, network state %d, seekable %s, source flags %#x",
+		to, why, at, call(e.engine, engineGetReadyState), call(e.engine, engineGetNetworkState), e.seekable(), flags)
+}
+
+// seekable tells the times the engine can seek to, for the log.
+func (e *mfEngine) seekable() string {
+	var r uintptr
+	if hr := call(e.engine, engineGetSeekable, uintptr(unsafe.Pointer(&r))); failed(hr) || r == 0 {
+		return fmt.Sprintf("unknown (%#x)", uint32(hr))
+	}
+	defer free(&r)
+	n := call(r, timeRangeGetLength)
+	if n == 0 {
+		return "none"
+	}
+	var b strings.Builder
+	for i := range n {
+		var from, to float64
+		call(r, timeRangeGetStart, i, uintptr(unsafe.Pointer(&from)))
+		call(r, timeRangeGetEnd, i, uintptr(unsafe.Pointer(&to)))
+		fmt.Fprintf(&b, " %.3f-%.3fs", from, to)
+	}
+	return b.String()[1:]
 }
 
 // SetLoop has the engine play the video again from its start as it ends,

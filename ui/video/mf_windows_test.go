@@ -3,7 +3,10 @@
 package video
 
 import (
+	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -110,4 +113,48 @@ func TestSharedVideoDeviceReusedAndRetiredOnRemoval(t *testing.T) {
 		t.Fatal("retired video device was not freed after last holder released it")
 	}
 	d3.put()
+}
+
+// A seek the engine drops leaves the position the picture's: it held the
+// time sought for good, which no eventSeeked came to let go of, and a
+// player's bar and danmaku followed that while the picture played on
+// (#310). Media Foundation drops a seek without a word where the source has
+// no time to seek to (MPEG-TS over HTTP of no known length, GetSeekable
+// empty); which streams it finds so varies, so the test drops one itself:
+// the seek Seek notes, with no SetCurrentTime for it.
+func TestDroppedSeekPositionFollowsPicture(t *testing.T) {
+	if err := loadMediaFoundation(); err != nil {
+		t.Skip(err)
+	}
+	path, err := filepath.Abs("testdata/rgb.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	en, err := newEngine(source{url: fileURL(path), path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := en.(*mfEngine)
+	defer e.Close()
+	e.Play()
+	picture := func(what string) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if _, changed, _ := e.Frame(time.Now()); changed {
+				return
+			}
+		}
+		t.Fatalf("no picture %s", what)
+	}
+	picture("at the start")
+	const to = time.Second
+	e.mu.Lock()
+	e.seekTo, e.seekSince = to, time.Now()
+	e.mu.Unlock()
+	picture("after the seek")
+	if pos := e.Position(); pos > to-200*time.Millisecond {
+		t.Errorf("position %v after a seek to %v the engine dropped, want the picture's", pos, to)
+	}
 }

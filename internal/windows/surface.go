@@ -979,19 +979,19 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmMouseWheel, wmMouseHWheel:
 		pt := point{int32(int16(loword(lp))), int32(int16(hiword(lp)))}
 		procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
-		delta := float64(int16(hiword(wp)))
-		precise := int(delta)%120 != 0
+		delta := int16(hiword(wp))
+		precise := preciseWheel(delta)
 		if pinching(m, wp) {
 			// A touchpad's pinch, which Windows sends as scrolling with
 			// Ctrl held, as it does Ctrl and two fingers: three notches'
 			// worth zoom twice as large.
-			s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Scale: math.Exp(delta / 120 * math.Ln2 / 3), Mods: mods()})
+			s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Scale: math.Exp(float64(delta) / 120 * math.Ln2 / 3), Mods: mods()})
 			return 0, true
 		}
 		// A line of the system's "lines to scroll" is 33 DIPs, as
 		// browsers scroll about 100 pixels a notch at the default 3;
 		// the terminal plugin scrolls a row a line (wheelRows).
-		dist := delta / 120 * float64(wheelLines()) * 33
+		dist := float64(delta) / 120 * float64(wheelLines()) * 33
 		ev := platform.SurfaceEvent{Kind: platform.PointerScroll, X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Mods: mods(), Precise: precise}
 		if m == wmMouseWheel {
 			ev.DY = -dist

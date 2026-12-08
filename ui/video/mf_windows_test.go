@@ -3,8 +3,12 @@
 package video
 
 import (
+	"net"
+	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -156,5 +160,96 @@ func TestDroppedSeekPositionFollowsPicture(t *testing.T) {
 	picture("after the seek")
 	if pos := e.Position(); pos > to-200*time.Millisecond {
 		t.Errorf("position %v after a seek to %v the engine dropped, want the picture's", pos, to)
+	}
+}
+
+// Loopback HLS and chunked HTTP streams pass through Media Foundation's
+// network source with MFNETSOURCE_PROXYLOCATORFACTORY + MFNETSOURCE_PROXYSETTINGS
+// (NONE) + MFNETSOURCE_PROXYRERUNAUTODETECTION + MFNETSOURCE_PROXYBYPASSFORLOCAL,
+// invoking directProxyLocator so system proxies never intercept loopback (#258).
+func TestDirectResolverStoreAndLoopbackHLS(t *testing.T) {
+	if err := loadMediaFoundation(); err != nil {
+		t.Skip(err)
+	}
+	store := directResolverStore()
+	if store == 0 {
+		t.Fatal("directResolverStore returned 0")
+	}
+	free(&store)
+
+	// Verify directProxyLocator produces a working direct IMFNetProxyLocator.
+	proto, _ := syscall.UTF16PtrFromString("httpd")
+	var loc uintptr
+	before := DirectProxyCalls()
+	if hr := directProxyLocator(directProxy, uintptr(unsafe.Pointer(proto)), uintptr(unsafe.Pointer(&loc))); failed(hr) || loc == 0 {
+		t.Fatalf("directProxyLocator failed: hr=%#x loc=%#x", uint32(hr), loc)
+	}
+	free(&loc)
+	if DirectProxyCalls() <= before {
+		t.Fatalf("DirectProxyCalls did not increment: before=%d after=%d", before, DirectProxyCalls())
+	}
+
+	hlsDir, err := filepath.Abs("testdata/hls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp4Data, err := os.ReadFile("testdata/rgb.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/hls/", http.StripPrefix("/hls/", http.FileServer(http.Dir(hlsDir))))
+	mux.HandleFunc("/chunked.mp4", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		if r.Method == http.MethodHead {
+			return
+		}
+		w.Write(mp4Data)
+	})
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	base := "http://" + ln.Addr().String()
+	for _, tc := range []struct {
+		name string
+		url  string
+	}{
+		{"hls", base + "/hls/rgb.m3u8"},
+		{"chunked_mp4", base + "/chunked.mp4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			callsBefore := DirectProxyCalls()
+			en, err := newEngine(source{url: tc.url})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := en.(*mfEngine)
+			defer e.Close()
+			e.SetMuted(true)
+			e.Play()
+			gotPic := false
+			for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(16 * time.Millisecond) {
+				if _, changed, _ := e.Frame(time.Now()); changed {
+					gotPic = true
+					break
+				}
+				if _, serr := e.State(); serr != nil {
+					t.Fatalf("engine failed: %v", serr)
+				}
+			}
+			if !gotPic {
+				t.Fatal("no picture from loopback network source")
+			}
+			if got := DirectProxyCalls() - callsBefore; got == 0 {
+				t.Fatalf("DirectProxyCalls did not increase for %s", tc.name)
+			}
+		})
 	}
 }

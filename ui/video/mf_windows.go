@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/ui"
 )
 
 // On Windows, Media Foundation plays the video: an IMFMediaEngine in
@@ -132,8 +133,10 @@ var (
 	iidIPropertyStore                      = guid{0x886d8eeb, 0x8cf2, 0x4446, [8]byte{0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99}}
 	// Keys of the property stores of the source resolver and of proxy
 	// locators (PID 0).
-	mfNetSourceProxyLocatorFactory = propertyKey{guid{0x3cb1f283, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
-	mfNetSourceProxySettings       = propertyKey{guid{0x3cb1f287, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxyLocatorFactory  = propertyKey{guid{0x3cb1f283, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxyBypassForLocal  = propertyKey{guid{0x3cb1f286, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxySettings        = propertyKey{guid{0x3cb1f287, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxyRerunAutoDetect = propertyKey{guid{0x3cb1f289, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
 )
 
 // propertyKey is PROPERTYKEY.
@@ -190,6 +193,7 @@ const (
 	engineSetMuted            = 35
 	engineSetVolume           = 37
 	engineHasVideo            = 38
+	engineHasAudio            = 39
 	engineGetNativeVideoSize  = 40
 	engineShutdown            = 42
 	engineTransferVideoFrame  = 43
@@ -334,26 +338,38 @@ func isLoopback(rawURL string) bool {
 	return err == nil && a.IsLoopback()
 }
 
+type propEntry struct {
+	key propertyKey
+	val propVariant
+}
+
 // directResolverStore returns a property store for the source resolver
-// whose proxy locators use no proxy, or 0. Media Foundation otherwise
-// takes the browser's proxy for HTTP, and a proxy that does not reach
-// a server on this computer fails the source.
+// whose proxy settings and proxy locators use no proxy, or 0. Media
+// Foundation otherwise takes the browser's proxy for HTTP, and a proxy
+// that does not reach a server on this computer fails the source (#258).
 func directResolverStore() uintptr {
 	if directProxy == 0 {
 		return 0
 	}
-	return newPropertyStore(mfNetSourceProxyLocatorFactory, propVariant{vt: vtUnknown, val: directProxy})
+	return newPropertyStore(
+		propEntry{mfNetSourceProxyLocatorFactory, propVariant{vt: vtUnknown, val: directProxy}},
+		propEntry{mfNetSourceProxySettings, propVariant{vt: vtI4, val: mfNetProxySettingNone}},
+		propEntry{mfNetSourceProxyRerunAutoDetect, propVariant{vt: vtI4, val: 1}},
+		propEntry{mfNetSourceProxyBypassForLocal, propVariant{vt: vtI4, val: 1}},
+	)
 }
 
-// newPropertyStore returns a property store in memory holding v under
-// key, or 0.
-func newPropertyStore(key propertyKey, v propVariant) uintptr {
+// newPropertyStore returns a property store in memory holding entries, or 0.
+func newPropertyStore(entries ...propEntry) uintptr {
 	var store uintptr
 	if hr, _, _ := procPSCreateMemoryPropertyStore.Call(uintptr(unsafe.Pointer(&iidIPropertyStore)), uintptr(unsafe.Pointer(&store))); failed(hr) {
 		return 0
 	}
-	if failed(call(store, storeSetValue, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&v)))) {
-		free(&store)
+	for i := range entries {
+		if failed(call(store, storeSetValue, uintptr(unsafe.Pointer(&entries[i].key)), uintptr(unsafe.Pointer(&entries[i].val)))) {
+			free(&store)
+			return 0
+		}
 	}
 	return store
 }
@@ -362,6 +378,7 @@ func directProxyQueryInterface(this, riid, out uintptr) uintptr {
 	g := *(*guid)(cptr(riid))
 	if g == iidIUnknown || g == iidIMFNetProxyLocatorFactory {
 		*(*uintptr)(cptr(out)) = this
+		staticAddRef(this)
 		return 0
 	}
 	*(*uintptr)(cptr(out)) = 0
@@ -371,7 +388,12 @@ func directProxyQueryInterface(this, riid, out uintptr) uintptr {
 // directProxyLocator is IMFNetProxyLocatorFactory.CreateProxyLocator,
 // called by Media Foundation on threads of its own.
 func directProxyLocator(this, protocol, out uintptr) uintptr {
-	config := newPropertyStore(mfNetSourceProxySettings, propVariant{vt: vtI4, val: mfNetProxySettingNone})
+	directProxyCalls.Add(1)
+	config := newPropertyStore(
+		propEntry{mfNetSourceProxySettings, propVariant{vt: vtI4, val: mfNetProxySettingNone}},
+		propEntry{mfNetSourceProxyRerunAutoDetect, propVariant{vt: vtI4, val: 1}},
+		propEntry{mfNetSourceProxyBypassForLocal, propVariant{vt: vtI4, val: 1}},
+	)
 	if config == 0 {
 		return 0x80004005 // E_FAIL
 	}
@@ -559,15 +581,27 @@ type mfEngine struct {
 
 	// pulled is when Frame last asked the engine for a picture (UnixNano),
 	// and tickMu orders its asking with tickUnseen's. playing tells Play
-	// came after any Pause, and unseen that tickUnseen runs (both under mu).
+	// came after any Pause, unseen that tickUnseen runs, rate the last
+	// playback rate set, and onDormant an optional callback when the engine
+	// enters unseen power-saving mode (all under mu). Lock order: life -> tickMu -> mu.
 	pulled          atomic.Int64
+	dormant         atomic.Bool
+	unseenTicks     atomic.Uint64
 	tickMu          sync.Mutex
+	dormantPaused   bool
 	playing, unseen bool
+	rate            float64
+	player          *ui.VideoPlayer
+	onDormant       func()
 }
 
 // unseenTick is how often a playing video no window asks for pictures is
-// ticked (tickUnseen).
-const unseenTick = 100 * time.Millisecond
+// ticked during unseenGrace (tickUnseen). Past unseenGrace, ticking stops
+// so hardware video decoding goes idle until Frame is called again (#372).
+const (
+	unseenTick  = 100 * time.Millisecond
+	unseenGrace = 2 * time.Second
+)
 
 // sharedFrame is a texture of the ring, and its surface.
 type sharedFrame struct {
@@ -586,7 +620,7 @@ func newEngine(s source) (media.Engine, error) {
 	// have it already, in its own mode, which serves.
 	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
 
-	e := &mfEngine{id: lastEngine.Add(1), shown: -1}
+	e := &mfEngine{id: lastEngine.Add(1), shown: -1, rate: 1}
 	ok := false
 	defer func() {
 		if !ok {
@@ -766,13 +800,62 @@ func (e *mfEngine) SetWake(wake func()) {
 	e.mu.Unlock()
 }
 
+func (e *mfEngine) bindPlayer(p *ui.VideoPlayer) {
+	e.mu.Lock()
+	e.player = p
+	e.mu.Unlock()
+}
+
+func (e *mfEngine) unseenNow() bool {
+	return e.dormant.Load()
+}
+
+func (e *mfEngine) setOnUnseen(fn func()) {
+	e.mu.Lock()
+	e.onDormant = fn
+	e.mu.Unlock()
+}
+
 func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	changed := false
 	var pts int64
+	var startTick bool
 	e.tickMu.Lock()
 	e.pulled.Store(time.Now().UnixNano())
+	woke := e.dormant.Swap(false)
+	wasPaused := e.dormantPaused
+	if wasPaused {
+		e.dormantPaused = false
+	}
+	if woke {
+		e.mu.Lock()
+		playing := e.playing && !e.closed
+		rate := e.rate
+		if playing && !e.unseen {
+			e.unseen = true
+			startTick = true
+		}
+		e.mu.Unlock()
+		if playing {
+			if wasPaused {
+				call(e.engine, enginePlay)
+			} else {
+				if rate <= 0 {
+					rate = 1
+				}
+				// Nudging the playback rate resets Media Foundation's MFT
+				// frame-drop mode after an unseen sleep without seeking or
+				// interrupting audio (#372, #313).
+				callSetDouble(e.engine, engineSetPlaybackRate, rate*1.001)
+				callSetDouble(e.engine, engineSetPlaybackRate, rate)
+			}
+		}
+	}
 	fresh := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts))) == 0 // S_OK: a new picture
 	e.tickMu.Unlock()
+	if startTick {
+		go e.tickUnseen()
+	}
 	e.mu.Lock()
 	landed, to, stepped, since := e.landed, e.seekTo, e.stepped, e.seekSince
 	e.mu.Unlock()
@@ -1021,6 +1104,10 @@ func (e *mfEngine) Position() time.Duration {
 }
 
 func (e *mfEngine) Play() {
+	e.tickMu.Lock()
+	e.dormantPaused = false
+	e.dormant.Store(false)
+	e.pulled.Store(time.Now().UnixNano())
 	e.mu.Lock()
 	if e.state == media.Ended {
 		e.state = media.Ready
@@ -1028,6 +1115,7 @@ func (e *mfEngine) Play() {
 	start := !e.unseen
 	e.playing, e.unseen = true, true
 	e.mu.Unlock()
+	e.tickMu.Unlock()
 	call(e.engine, enginePlay)
 	if start {
 		go e.tickUnseen()
@@ -1035,15 +1123,11 @@ func (e *mfEngine) Play() {
 }
 
 // tickUnseen ticks the engine while it plays and no window asks it for
-// pictures: one hidden, minimized or covered builds no frame. In
-// frame-server mode Media Foundation lets go of a picture only as it is
-// ticked (OnVideoStreamTick); not ticked, its decoder stands with the
-// pictures due, and as the window shows again, after 15 s out of sight, a
-// video with sound shows 1 picture in 5 for 4 s, and one without, as the
-// picture of sound played apart (#372, #313), stands for good (measured
-// on Windows 11 22621). Ticked every 0.1 s, without a picture converted,
-// either shows every picture at once. It returns once the engine pauses
-// or closes.
+// pictures during unseenGrace: short switches stay warm, while minimizing
+// or hiding to the tray past unseenGrace stops OnVideoStreamTick so DXVA
+// hardware decoding drops to 0% (#372). Audio-only clocks keep playing in
+// MF, and Frame resets MF's drop mode on return (#313); video-only streams
+// pause until Frame returns.
 func (e *mfEngine) tickUnseen() {
 	t := time.NewTicker(unseenTick)
 	defer t.Stop()
@@ -1054,31 +1138,62 @@ func (e *mfEngine) tickUnseen() {
 	}
 }
 
-// tickOnce ticks the engine unless a window asked it for a picture lately,
-// and tells whether it plays on.
+// tickOnce ticks the engine during unseenGrace, enters dormant power-save
+// past unseenGrace, and tells whether tickUnseen should keep running.
 func (e *mfEngine) tickOnce() bool {
 	e.life.RLock()
 	defer e.life.RUnlock()
+	e.tickMu.Lock()
 	e.mu.Lock()
 	if e.closed || !e.playing {
 		e.unseen = false
 		e.mu.Unlock()
+		e.tickMu.Unlock()
 		return false
 	}
+	loaded := e.loaded
 	e.mu.Unlock()
-	e.tickMu.Lock()
-	if time.Since(time.Unix(0, e.pulled.Load())) >= 2*unseenTick {
+
+	idle := time.Since(time.Unix(0, e.pulled.Load()))
+	if idle >= unseenGrace && loaded {
+		e.mu.Lock()
+		if e.closed || !e.playing {
+			e.unseen = false
+			e.mu.Unlock()
+			e.tickMu.Unlock()
+			return false
+		}
+		e.dormant.Store(true)
+		e.unseen = false
+		cb := e.onDormant
+		e.mu.Unlock()
+		if call(e.engine, engineHasAudio) == 0 {
+			call(e.engine, enginePause)
+			e.dormantPaused = true
+		}
+		e.tickMu.Unlock()
+		if cb != nil {
+			go cb()
+		}
+		return false
+	}
+	if idle >= 2*unseenTick {
 		var pts int64
 		call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+		e.unseenTicks.Add(1)
 	}
 	e.tickMu.Unlock()
 	return true
 }
 
 func (e *mfEngine) Pause() {
+	e.tickMu.Lock()
+	e.dormantPaused = false
+	e.dormant.Store(false)
 	e.mu.Lock()
 	e.playing = false
 	e.mu.Unlock()
+	e.tickMu.Unlock()
 	call(e.engine, enginePause)
 }
 
@@ -1179,6 +1294,11 @@ func (e *mfEngine) loopBack() {
 }
 
 func (e *mfEngine) SetRate(r float64) {
+	e.mu.Lock()
+	if r > 0 && !math.IsNaN(r) && !math.IsInf(r, 0) {
+		e.rate = r
+	}
+	e.mu.Unlock()
 	callSetDouble(e.engine, engineSetDefaultRate, r)
 	callSetDouble(e.engine, engineSetPlaybackRate, r)
 }
@@ -1204,7 +1324,13 @@ func (e *mfEngine) Close() error {
 	}
 	e.closed = true
 	e.wake = nil
+	e.onDormant = nil
+	p := e.player
+	e.player = nil
 	e.mu.Unlock()
+	if p != nil {
+		unseenPlayers.Delete(p)
+	}
 	e.life.Lock() // a loopBack under way
 	defer e.life.Unlock()
 	if e.engine != 0 {

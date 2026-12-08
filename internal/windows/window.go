@@ -92,7 +92,8 @@ type window struct {
 		live    bool
 	}
 	// taskbarButton is whether Explorer has sent TaskbarButtonCreated for
-	// the window's current taskbar button.
+	// the window: it made the window's taskbar button, which skipTaskbar
+	// takes away (DeleteTab) and brings back (AddTab).
 	taskbarButton bool
 	// badgeShown is whether the shell took the app's badge as the overlay
 	// of the window's taskbar button.

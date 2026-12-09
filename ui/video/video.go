@@ -28,6 +28,8 @@ package video
 import (
 	"errors"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -70,12 +72,57 @@ func OpenData(data []byte) (*ui.VideoPlayer, error) {
 	return open(source{data: data})
 }
 
+type unseenTracker interface {
+	bindPlayer(p *ui.VideoPlayer)
+	unseenNow() bool
+	setOnUnseen(fn func())
+}
+
+var (
+	unseenPlayers    sync.Map // *ui.VideoPlayer -> unseenTracker
+	directProxyCalls atomic.Uint64
+)
+
+// Unseen reports whether p's video engine has entered unseen power-saving
+// mode because no window has requested pictures recently.
+func Unseen(p *ui.VideoPlayer) bool {
+	if p == nil {
+		return false
+	}
+	if v, ok := unseenPlayers.Load(p); ok {
+		return v.(unseenTracker).unseenNow()
+	}
+	return false
+}
+
+// OnUnseen registers fn to run on its own goroutine when p enters unseen
+// power-saving mode, or clears the callback when fn is nil.
+func OnUnseen(p *ui.VideoPlayer, fn func()) {
+	if p == nil {
+		return
+	}
+	if v, ok := unseenPlayers.Load(p); ok {
+		v.(unseenTracker).setOnUnseen(fn)
+	}
+}
+
+// DirectProxyCalls returns how many times Media Foundation invoked the
+// loopback direct-proxy locator factory in this process.
+func DirectProxyCalls() uint64 {
+	return directProxyCalls.Load()
+}
+
 func open(s source) (*ui.VideoPlayer, error) {
 	e, err := newEngine(s)
 	if err != nil {
 		return nil, err
 	}
-	return ui.NewEngineVideoPlayer(e), nil
+	vp := ui.NewEngineVideoPlayer(e)
+	if t, ok := e.(unseenTracker); ok {
+		unseenPlayers.Store(vp, t)
+		t.bindPlayer(vp)
+	}
+	return vp, nil
 }
 
 // fileURL is the file: URL of an absolute path.

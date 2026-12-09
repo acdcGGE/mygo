@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -339,6 +340,7 @@ type fakeEngine struct {
 	base    time.Duration
 	shown   int
 	state   media.State
+	err     error
 	loop    bool
 	muted   bool
 	closed  bool
@@ -386,7 +388,7 @@ func (e *fakeEngine) Frame(t time.Time) (media.Picture, bool, bool) {
 }
 
 func (e *fakeEngine) Interval() time.Duration     { e.intervals++; return 100 * time.Millisecond }
-func (e *fakeEngine) State() (media.State, error) { return e.state, nil }
+func (e *fakeEngine) State() (media.State, error) { return e.state, e.err }
 func (e *fakeEngine) Size() (int, int)            { return 4, 4 }
 func (e *fakeEngine) Duration() time.Duration {
 	return time.Duration(len(e.colors)) * 100 * time.Millisecond
@@ -556,6 +558,72 @@ func TestEngineVideoBuiltOutOfSight(t *testing.T) {
 		}
 		p.Close()
 	}
+}
+
+// TestEngineVideoPlayAndStateWhileUnseen checks that an explicit Play on an
+// unmuted engine player starts the engine without waiting for a UI frame,
+// that state queries (Ended, Playing, Buffering, Err) reflect engine updates
+// while no frame runs, and that preloaded or muted players stay held unseen.
+func TestEngineVideoPlayAndStateWhileUnseen(t *testing.T) {
+	// Preloaded unmuted player without Play stays held until shown or played.
+	e0 := &fakeEngine{colors: []color.RGBA{videoRed, videoGreen}, shown: -1, state: media.Ready}
+	p0 := NewEngineVideoPlayer(e0)
+	p0.SetMuted(false)
+	if e0.plays != 0 || e0.playing {
+		t.Fatalf("unplayed engine started before Video showed it: plays=%d playing=%v", e0.plays, e0.playing)
+	}
+	p0.Close()
+
+	// SetMuted(false) then Play() starts immediately with no UI frame rendered.
+	e1 := &fakeEngine{colors: []color.RGBA{videoRed, videoGreen}, shown: -1, state: media.Loading}
+	p1 := NewEngineVideoPlayer(e1)
+	p1.SetMuted(true)
+	p1.Pause()
+	p1.SetMuted(false)
+	p1.Play()
+	if !e1.playing || e1.plays != 1 {
+		t.Fatalf("SetMuted(false)+Play() while unseen did not start engine: playing=%v plays=%d", e1.playing, e1.plays)
+	}
+
+	// State transitions while unseen are visible to Ended/Buffering/Playing/Err
+	// without any UI frame calling advance().
+	e1.setState(media.Buffering)
+	if !p1.Buffering() || !p1.Playing() || p1.Ended() {
+		t.Fatalf("unseen buffering: buffering=%v playing=%v ended=%v", p1.Buffering(), p1.Playing(), p1.Ended())
+	}
+	e1.setState(media.Ended)
+	if !p1.Ended() || p1.Playing() {
+		t.Fatalf("unseen ended: ended=%v playing=%v", p1.Ended(), p1.Playing())
+	}
+	// Play() after unseen Ended seeks to 0 and restarts without a UI frame.
+	p1.Play()
+	if !e1.playing || len(e1.seeks) != 1 || e1.seeks[0] != 0 {
+		t.Fatalf("Play() after unseen Ended: playing=%v seeks=%v", e1.playing, e1.seeks)
+	}
+	boom := errors.New("stream broke")
+	e1.state, e1.err = media.Failed, boom
+	if !errors.Is(p1.Err(), boom) || p1.Playing() {
+		t.Fatalf("unseen error: err=%v playing=%v", p1.Err(), p1.Playing())
+	}
+	p1.Close()
+
+	// Muted Play() stays held unseen, then unmuting starts it immediately.
+	e2 := &fakeEngine{colors: []color.RGBA{videoRed, videoGreen}, shown: -1, state: media.Ready}
+	p2 := NewEngineVideoPlayer(e2)
+	p2.SetMuted(true)
+	p2.Play()
+	if e2.playing || e2.plays != 0 {
+		t.Fatalf("muted unseen Play() started engine: playing=%v plays=%d", e2.playing, e2.plays)
+	}
+	p2.SetMuted(false)
+	if !e2.playing || e2.plays != 1 {
+		t.Fatalf("SetMuted(false) after Play() while unseen did not start engine: playing=%v plays=%d", e2.playing, e2.plays)
+	}
+	p2.SetMuted(true)
+	if e2.playing {
+		t.Fatal("SetMuted(true) while unseen did not hold engine")
+	}
+	p2.Close()
 }
 
 // seekingDecoder is a decoder of solid frames of 100 ms each that seeks

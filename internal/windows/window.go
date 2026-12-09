@@ -1086,8 +1086,8 @@ func (w *window) plainCaption() {
 // Windows 10 has no snap layouts, and over a window that keeps any of its top
 // it draws its whole title bar, above the page and the controls.
 //
-// A frameless window on Windows 10 takes the visible pixel of its borders
-// too (frameBorder), and keeps only the invisible ones.
+// On Windows 10 the window takes the visible pixel of its borders too
+// (frameBorder), and keeps only the invisible ones.
 func (w *window) frameCalcSize(wp, lp uintptr) uintptr {
 	params := (*ncCalcSizeParams)(native(lp))
 	if w.IsMaximized() {
@@ -1120,18 +1120,19 @@ func (w *window) frameCalcSize(wp, lp uintptr) uintptr {
 }
 
 // frameBorder returns how many pixels of the left, right and bottom
-// borders that DefWindowProc keeps a resizable frameless window are its
-// client area's on Windows 10: the innermost, which DWM draws as the
-// visible line around windows, inside the invisible ones that resize them.
-// Windows 10 draws that line in the non-client area only, white or of the
-// accent color, and it showed as a white frame around the content,
-// whatever its color (#916). Over the client area, the content covers it:
-// the window shows the content to its edges, and DWM's shadow around it.
-// The line is a pixel at any scale. Windows 11 draws a border of its own
-// color around the rounded corners, which is left as it is, and windows
-// with a hidden title bar keep the line of other apps' windows.
+// borders that DefWindowProc keeps a resizable window without a caption
+// (frameless, or with a hidden title bar) are its client area's on Windows
+// 10: the innermost, which DWM draws as the visible line around windows,
+// inside the invisible ones that resize them. Windows 10 draws that line in
+// the non-client area only, white or of the accent color while the window
+// is active, and it showed as a white frame around the content, whatever
+// its color (#916, and along three sides of a hidden title bar, #3197).
+// Over the client area, the content covers it: the window shows the
+// content to its edges, and DWM's shadow around it. The line is a pixel at
+// any scale. Windows 11 draws a border of its own color around the rounded
+// corners, which is left as it is.
 func (w *window) frameBorder() int32 {
-	if !w.frameless || w.opts.Flyout != nil || windows11() || !w.hasStyle(wsThickFrame) {
+	if !w.captionless() || w.opts.Flyout != nil || windows11() || !w.hasStyle(wsThickFrame) {
 		return 0
 	}
 	return 1
@@ -1669,7 +1670,7 @@ func (w *window) updateLayered() {
 // SetHasShadow casts DWM's shadow around a window without a caption, or
 // none, by extending its frame a pixel into the client area: a window
 // whose client area is all of it, with no borders, has no shadow
-// otherwise. A resizable frameless window on Windows 10 keeps borders,
+// otherwise. A resizable one on Windows 10 keeps borders,
 // invisible ones (frameBorder), which DWM casts the shadow around: it is
 // left unextended, as Windows 10 draws the frame extended as a white line
 // along the top of the client area.

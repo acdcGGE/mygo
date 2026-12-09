@@ -731,9 +731,10 @@ features GTK 4 lacks become X11-only code beside it.
   the maximize button opens no snap layouts while the window is not
   maximized. Windows 10, which has no snap layouts, keeps none: over a
   window that keeps any of its top it draws its whole title bar. A
-  resizable frameless window on Windows 10 takes the visible pixel of its
-  borders into its client area too, where the content covers the line DWM
-  draws there, white whatever the content (#916), and its frame is not
+  resizable window without a caption on Windows 10 takes the visible pixel
+  of its borders into its client area too, where the content covers the
+  line DWM draws there, white while it is active whatever the content
+  (#916, #3197), and its frame is not
   extended for the shadow, which its invisible borders cast: extended, it
   shows as a white line along the top. Other windows without a caption
   extend it by a pixel, without which a window with no borders has no

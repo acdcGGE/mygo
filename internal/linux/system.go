@@ -3,9 +3,15 @@
 package linux
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -77,14 +83,24 @@ func initSystemCallbacks() {
 
 // Pixbuf helpers.
 
-func pixbufFromPNG(png []byte) (ptr, error) {
-	if len(png) == 0 {
+// pixbufFromPNG decodes a PNG, a GIF or a JPEG in Go and fills a GdkPixbuf
+// with its pixels, rather than handing the bytes to GdkPixbuf's loader: on
+// gdk-pixbuf 2.44 that loader runs pictures through glycin, which writes them
+// to a temp file and has GIO ask gvfsd-metadata about it. A gvfsd-metadata
+// slow to answer stalls the first frame for the GDBus timeout (25s), which is
+// the GVFS-WARNING a cold start prints. Formats Go cannot read still go to
+// the loader.
+func pixbufFromPNG(data []byte) (ptr, error) {
+	if len(data) == 0 {
 		return 0, errors.New("mygo: empty image")
+	}
+	if pix, err := pixbufFromGoImage(data); err == nil {
+		return pix, nil
 	}
 	loader := gdkPixbufLoaderNew()
 	defer gObjectUnref(loader)
 	var gerr ptr
-	if !gdkPixbufLoaderWrite(loader, unsafe.Pointer(&png[0]), uintptr(len(png)), &gerr) {
+	if !gdkPixbufLoaderWrite(loader, unsafe.Pointer(&data[0]), uintptr(len(data)), &gerr) {
 		gdkPixbufLoaderClose(loader, nil)
 		return 0, gErr(gerr)
 	}
@@ -96,6 +112,61 @@ func pixbufFromPNG(png []byte) (ptr, error) {
 		return 0, errors.New("mygo: invalid image")
 	}
 	return gObjectRef(pix), nil
+}
+
+// pixbufFromGoImage builds a GdkPixbuf out of the picture's pixels, with an
+// alpha channel whether or not it has one, so every icon path gets the same
+// kind of pixbuf the loader would have made.
+func pixbufFromGoImage(data []byte) (ptr, error) {
+	var (
+		img image.Image
+		err error
+	)
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		img, err = png.Decode(bytes.NewReader(data))
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		img, err = jpeg.Decode(bytes.NewReader(data))
+	case bytes.HasPrefix(data, []byte("GIF8")):
+		img, err = gif.Decode(bytes.NewReader(data))
+	default:
+		return 0, errors.New("mygo: not a picture Go decodes")
+	}
+	if err != nil {
+		return 0, err
+	}
+	b := img.Bounds()
+	width, height := b.Dx(), b.Dy()
+	if width <= 0 || height <= 0 {
+		return 0, errors.New("mygo: empty image")
+	}
+	const (
+		gdkColorspaceRGB  = 0
+		gdkHasAlpha       = 1
+		gdkBitsPerSample  = 8
+		channelsWithAlpha = 4
+	)
+	pix := gdkPixbufNew(gdkColorspaceRGB, gdkHasAlpha, gdkBitsPerSample, int32(width), int32(height))
+	if pix == 0 {
+		return 0, errors.New("mygo: invalid image")
+	}
+	stride := int(gdkPixbufGetRowstride(pix))
+	pixels := gdkPixbufGetPixels(pix)
+	base := *(*unsafe.Pointer)(unsafe.Pointer(&pixels))
+	dst := unsafe.Slice((*byte)(base), stride*height)
+	for y := 0; y < height; y++ {
+		row := dst[y*stride : y*stride+width*channelsWithAlpha]
+		for x := 0; x < width; x++ {
+			// Straight alpha, as GdkPixbuf keeps it: color.RGBA() premultiplies,
+			// which would darken the see-through pixels of an icon.
+			c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+			row[x*channelsWithAlpha+0] = c.R
+			row[x*channelsWithAlpha+1] = c.G
+			row[x*channelsWithAlpha+2] = c.B
+			row[x*channelsWithAlpha+3] = c.A
+		}
+	}
+	return pix, nil
 }
 
 func pngFromPixbuf(pix ptr) []byte {

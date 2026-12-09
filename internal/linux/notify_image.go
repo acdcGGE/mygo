@@ -20,11 +20,9 @@ var (
 	notifyImageOnce sync.Once
 
 	gVariantNewFixedArray     func(typ *byte, elements ptr, n, size uintptr) ptr
-	gdkPixbufGetRowstride     func(p ptr) int32
 	gdkPixbufGetHasAlpha      func(p ptr) bool
 	gdkPixbufGetBitsPerSample func(p ptr) int32
 	gdkPixbufGetNChannels     func(p ptr) int32
-	gdkPixbufGetPixels        func(p ptr) ptr
 )
 
 func loadNotifyImages() {
@@ -34,11 +32,9 @@ func loadNotifyImages() {
 		mustBind(libPixbuf, &gdkPixbufScaleSimple, "gdk_pixbuf_scale_simple")
 		mustBind(libPixbuf, &gdkPixbufGetWidth, "gdk_pixbuf_get_width")
 		mustBind(libPixbuf, &gdkPixbufGetHeight, "gdk_pixbuf_get_height")
-		mustBind(libPixbuf, &gdkPixbufGetRowstride, "gdk_pixbuf_get_rowstride")
 		mustBind(libPixbuf, &gdkPixbufGetHasAlpha, "gdk_pixbuf_get_has_alpha")
 		mustBind(libPixbuf, &gdkPixbufGetBitsPerSample, "gdk_pixbuf_get_bits_per_sample")
 		mustBind(libPixbuf, &gdkPixbufGetNChannels, "gdk_pixbuf_get_n_channels")
-		mustBind(libPixbuf, &gdkPixbufGetPixels, "gdk_pixbuf_get_pixels")
 	})
 }
 

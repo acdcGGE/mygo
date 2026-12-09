@@ -192,6 +192,9 @@ type window struct {
 }
 
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {
+	if !webViewBuilt && !o.Surface {
+		return nil, errBuiltWithoutWebView
+	}
 	w := &window{b: b, h: h, opts: o, trafficLights: o.TrafficLightPosition, downloads: map[id][2]string{}}
 	if p, ok := o.Parent.(*window); ok && p != nil {
 		w.parent = p
@@ -468,7 +471,7 @@ func (w *window) fillWindow(content NSRect, radius int) {
 
 // createContent creates the web view or the surface, in w.view.
 func (w *window) createContent(content NSRect) {
-	if w.opts.Surface {
+	if w.opts.Surface || !webViewBuilt {
 		w.createSurface(content)
 	} else {
 		w.createWebView(content)
@@ -2647,26 +2650,6 @@ func registerWindowClasses() {
 	})
 
 	registerClipViewClass()
-	classDef("MyGoWebView", "WKWebView", nil, append(append(webViewMethods(), contextMenuMethods()...), []objc.MethodDef{
-		method("mouseDown:", func(self id, cmd objc.SEL, ev id) {
-			if w := theBackend.byWebView[self]; w != nil {
-				if w.host != nil {
-					w.pressed(ev, 0)
-				}
-				// A web view's page drags the window it is in (StartDrag).
-				w.top().pressedLeft(ev)
-			}
-			sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
-		}),
-		// Files dropped on the page: the page gets File objects, the app
-		// their paths.
-		method("performDragOperation:", func(self id, cmd objc.SEL, info id) bool {
-			if w := theBackend.byWebView[self]; w != nil {
-				w.dropped = draggedFiles(info)
-			}
-			return byte(sendSuper(self, "MyGoWebView", cmd, uintptr(info))) != 0
-		}),
-	}...))
 
 	b := func() *Backend { return theBackend }
 	classDef("MyGoWindowDelegate", "NSObject",
@@ -3122,4 +3105,29 @@ func (w *window) loadFailed(err id, fallback string) {
 		url = fallback
 	}
 	w.h.LoadFailed(url, code, desc)
+}
+
+// registerWebViewClass registers the web view's class, a subclass of
+// WKWebView, as WebKit is opened (openWebKit).
+func registerWebViewClass() {
+	classDef("MyGoWebView", "WKWebView", nil, append(append(webViewMethods(), contextMenuMethods()...), []objc.MethodDef{
+		method("mouseDown:", func(self id, cmd objc.SEL, ev id) {
+			if w := theBackend.byWebView[self]; w != nil {
+				if w.host != nil {
+					w.pressed(ev, 0)
+				}
+				// A web view's page drags the window it is in (StartDrag).
+				w.top().pressedLeft(ev)
+			}
+			sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
+		}),
+		// Files dropped on the page: the page gets File objects, the app
+		// their paths.
+		method("performDragOperation:", func(self id, cmd objc.SEL, info id) bool {
+			if w := theBackend.byWebView[self]; w != nil {
+				w.dropped = draggedFiles(info)
+			}
+			return byte(sendSuper(self, "MyGoWebView", cmd, uintptr(info))) != 0
+		}),
+	}...))
 }

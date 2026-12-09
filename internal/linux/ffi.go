@@ -894,6 +894,9 @@ var (
 // WebKit all call webKit first. fixScreenResolution comes before it, so
 // that the first web context reads a sane resolution.
 func webKit() error {
+	if !webViewBuilt {
+		return errBuiltWithoutWebView
+	}
 	webKitOnce.Do(func() {
 		errWebKit = loadWebKit()
 		webKitLoaded.Store(errWebKit == nil)

@@ -234,7 +234,8 @@ func (p *VideoPlayer) Playing() bool {
 // last frame; Play plays it again.
 func (p *VideoPlayer) Ended() bool {
 	if p.eng != nil {
-		return p.eng.state == media.Ended
+		state, _ := p.eng.syncState()
+		return state == media.Ended
 	}
 	return p.ended && !p.closed && p.err == nil
 }
@@ -255,7 +256,11 @@ func (p *VideoPlayer) PictureCount() uint64 { return p.pictures }
 // Buffering reports whether a stream waits for data it downloads, as a
 // player shows a spinner for.
 func (p *VideoPlayer) Buffering() bool {
-	return p.eng != nil && p.eng.state == media.Buffering
+	if p.eng != nil {
+		state, _ := p.eng.syncState()
+		return state == media.Buffering
+	}
+	return false
 }
 
 // Size returns the size of the video's frames in pixels, which Video
@@ -267,7 +272,8 @@ func (p *VideoPlayer) Size() (w, h int) { return p.bitmap.Size() }
 // it.
 func (p *VideoPlayer) Err() error {
 	if p.eng != nil {
-		return p.eng.err
+		_, err := p.eng.syncState()
+		return err
 	}
 	return p.err
 }

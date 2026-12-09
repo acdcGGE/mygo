@@ -36,9 +36,9 @@ type videoEngine struct {
 	// the window out of sight, or the desktop asks for less motion.
 	paused, held bool
 	closed       bool
-	// muted is the player's SetMuted, and shown whether a Video showed
-	// the video yet.
-	muted, shown bool
+	// muted is the player's SetMuted, shown whether a Video showed the
+	// video yet, and played whether Play was called explicitly.
+	muted, shown, played bool
 	// rt and frame are the window and its frame that last built the
 	// video, built the frame since which it showed in each.
 	rt    *engine
@@ -64,16 +64,36 @@ func (v *videoEngine) setLoop(loop bool) {
 	v.e.SetLoop(loop)
 }
 
+// syncState refreshes cached state and error from the engine so queries
+// stay accurate when no UI frame runs (e.g. minimized, in tray, or occluded).
+func (v *videoEngine) syncState() (media.State, error) {
+	if v.closed {
+		return v.state, v.err
+	}
+	state, err := v.e.State()
+	if state == media.Ended && v.loop {
+		state = media.Ready
+	}
+	v.state, v.err = state, err
+	return state, err
+}
+
 // play goes on, or plays again from the start once ended, unless the
-// player holds it.
+// player holds it. An explicit Play on an unmuted player starts the
+// engine even before a Video frame shows it (background playback).
 func (v *videoEngine) play() {
 	if v.closed {
 		return
 	}
+	state, _ := v.syncState()
 	v.paused = false
-	if v.state == media.Ended {
+	v.played = true
+	if state == media.Ended {
 		v.e.Seek(0)
 		v.state = media.Ready
+	}
+	if !v.muted {
+		v.held = false
 	}
 	if !v.held {
 		v.e.Play()
@@ -91,7 +111,11 @@ func (v *videoEngine) pause() {
 }
 
 func (v *videoEngine) playing() bool {
-	return !v.closed && !v.paused && v.state != media.Ended && v.state != media.Failed
+	if v.closed || v.paused {
+		return false
+	}
+	state, _ := v.syncState()
+	return state != media.Ended && state != media.Failed
 }
 
 func (v *videoEngine) position() time.Duration {
@@ -151,11 +175,7 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 	v.mu.Lock()
 	v.wake = weak.Make(rt)
 	v.mu.Unlock()
-	state, err := v.e.State()
-	if state == media.Ended && v.loop {
-		state = media.Ready
-	}
-	v.state, v.err = state, err
+	v.syncState()
 	// A muted video is a picture, as a background is: it plays only
 	// while some of it shows, and stands still for less motion.
 	occluded := rt.host.occluded()
@@ -181,10 +201,7 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 		if v.state == media.Loading {
 			// The first picture, which makes the engine ready: it plays
 			// on from this frame, with no wake to come for it.
-			v.state, v.err = v.e.State()
-			if v.state == media.Ended && v.loop {
-				v.state = media.Ready
-			}
+			v.syncState()
 		}
 	}
 	// Interval only once loaded: an engine may learn the video's rate as
@@ -241,7 +258,10 @@ func (v *videoEngine) unseen() {
 func (v *videoEngine) setMuted(m bool) {
 	v.muted = m
 	v.e.SetMuted(m)
-	if !m && v.shown {
+	switch {
+	case !m && (v.shown || v.played):
 		v.hold(false)
+	case m && !v.shown:
+		v.hold(true)
 	}
 }

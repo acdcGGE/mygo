@@ -190,6 +190,11 @@ type surface struct {
 	// (drawHidden). revealing tells that the window, cloaked, waits for
 	// DWM to compose the first frame that showed in it (reveal).
 	drawn, cloaked, hiddenFrame, revealing bool
+	// hiddenPix is the last frame drawn in memory while the window was hidden,
+	// which GDI drew nowhere, to paint into the window as it shows
+	// (showDrawn); nil once a frame drew into the window, or the GPU
+	// renderer draws.
+	hiddenPix *heldFrame
 
 	// bg is the content's background (SetBackground), and bgBrush a brush
 	// of it while it is opaque, which fills what the window shows beyond
@@ -257,6 +262,7 @@ func (s *surface) toDIP(v int32) float64 { return float64(v) * 96 / float64(s.dp
 func (s *surface) Native() platform.SurfaceNative {
 	s.freeComp()
 	s.pixels = false
+	s.hiddenPix = nil
 	return platform.SurfaceNative{HWND: s.hwnd, Composed: s.viaComposition()}
 }
 
@@ -415,6 +421,48 @@ var awaitComposition = func() {
 	if d := revealLeast - time.Since(start); d > 0 {
 		time.Sleep(d)
 	}
+}
+
+// showDrawn readies the window, cloaked and hidden though its first frame
+// was drawn, to show that frame as Windows shows it, and returns what to do
+// once it is shown. A frame of the GPU renderer is in the swap chain,
+// which shows as the window does: uncloaked now, the window shows at once,
+// over its own pixels, which hold the content's background once it shows
+// (fillUnder). A frame drawn in memory, as the first may be while the GPU
+// renderer's device is made off the main thread (ui's prepareGPU), went
+// nowhere, as GDI draws nothing in a hidden window: the window would show
+// its pixels as Windows made them, white, until the next WM_PAINT drew a
+// frame (#3232). That window stays cloaked as it shows, the frame is
+// painted into it (hiddenPix), and it shows once it holds the frame.
+func (s *surface) showDrawn() (shown func()) {
+	if !s.pixels {
+		s.uncloak()
+		return s.fillUnder
+	}
+	return func() {
+		f := s.hiddenPix
+		if f == nil {
+			// A frame drew into the window as it showed (a maximized
+			// one's, at its new size), which revealed it, or WM_PAINT
+			// draws one, which reveals it.
+			return
+		}
+		s.hiddenPix = nil
+		dc, _, _ := procGetDC.Call(s.hwnd)
+		if dc == 0 {
+			return
+		}
+		s.setDIBits(dc, f.pix, f.stride, f.width, f.height)
+		procReleaseDC.Call(s.hwnd, dc)
+		procGdiFlush.Call()
+		s.uncloak()
+	}
+}
+
+// heldFrame is a frame drawn in memory while the window was hidden (hiddenPix).
+type heldFrame struct {
+	pix                   []byte
+	stride, width, height int
 }
 
 // FirstFrame tells that the content's first frame reached the surface
@@ -588,11 +636,29 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 		return
 	}
 	s.pixels = true
+	if !s.w.IsVisible() {
+		// GDI draws nothing in a hidden window: the frame is painted as
+		// it shows (showDrawn).
+		f := s.hiddenPix
+		if f == nil {
+			f = &heldFrame{}
+			s.hiddenPix = f
+		}
+		f.pix = append(f.pix[:0], pix[:stride*height]...)
+		f.stride, f.width, f.height = stride, width, height
+		return
+	}
+	s.hiddenPix = nil
 	dc := s.paintDC
 	if dc == 0 {
 		dc, _, _ = procGetDC.Call(s.hwnd)
 		defer procReleaseDC.Call(s.hwnd, dc)
 	}
+	s.setDIBits(dc, pix, stride, width, height)
+}
+
+// setDIBits copies a frame drawn in memory into the surface's DC dc.
+func (s *surface) setDIBits(dc uintptr, pix []byte, stride, width, height int) {
 	bi := bitmapInfoHeader{Width: int32(stride / 4), Height: -int32(height), Planes: 1, BitCount: 32}
 	bi.Size = uint32(unsafe.Sizeof(bi))
 	lines, _, _ := procSetDIBitsToDevice.Call(dc, 0, 0, uintptr(width), uintptr(height), 0, 0, 0, uintptr(height),

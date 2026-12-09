@@ -1378,8 +1378,7 @@ func (w *window) IsAlwaysOnTop() bool { return windowLong(w.hwnd, gwlExStyle)&ws
 
 func (w *window) Show() {
 	if w.surface != nil && w.surface.cloaked && w.surface.drawn && !w.IsVisible() {
-		w.surface.uncloak()
-		defer w.surface.fillUnder()
+		defer w.surface.showDrawn()()
 	}
 	if f := w.opts.Flyout; f != nil && !f.Focusable {
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
@@ -1396,8 +1395,7 @@ func (w *window) Show() {
 
 func (w *window) ShowInactive() {
 	if w.surface != nil && w.surface.cloaked && w.surface.drawn && !w.IsVisible() {
-		w.surface.uncloak()
-		defer w.surface.fillUnder()
+		defer w.surface.showDrawn()()
 	}
 	if w.showMaximized {
 		w.showMaximized = false

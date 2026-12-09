@@ -166,6 +166,9 @@ type surface struct {
 
 	reconvert  *[2]int // the runes a reconversion replaces
 	dropTarget uintptr // IDropTarget
+	// dm takes a precision touchpad's scrolling (dmanip.go); nil where
+	// DirectManipulation is missing.
+	dm         *dmViewport
 	access     *uiaTree
 	dragSource *oleDragSource
 
@@ -232,6 +235,7 @@ func newSurface(w *window) *surface {
 	// Input methods only come to text inputs.
 	procImmAssociateContextEx.Call(s.hwnd, 0, 0)
 	s.acceptFileDrops()
+	s.dm = newDMViewport(s)
 	s.fit()
 	return s
 }
@@ -853,10 +857,14 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			}
 			s.layer.commit()
 		}
+		s.dm.resize(int32(loword(lp)), int32(hiword(lp)))
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceResize})
 		// Draw at once, so the content follows the window while it is
 		// resized.
 		s.drawNow()
+		return 0, true
+	case wmPointerHitTest:
+		s.dm.hitTest(wp)
 		return 0, true
 	case wmPointerDown, wmPointerUpdate, wmPointerUp:
 		if s.pointerMessage(m, wp) {
@@ -1166,6 +1174,8 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		s.CancelDataDrag()
 		s.destroyAccess()
 		s.revokeFileDrops()
+		s.dm.close()
+		s.dm = nil
 		s.freeComp()
 		s.SetBackground(platform.Color{})
 		delete(s.w.b.surfaces, hwnd)

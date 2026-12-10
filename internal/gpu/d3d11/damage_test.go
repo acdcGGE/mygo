@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/gpu/gputest"
+	"github.com/egoist/mygo/internal/pacing"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -145,4 +147,119 @@ func differing(a, b []byte) (n int) {
 		}
 	}
 	return n
+}
+
+// TestPartialPresentNeverUsesSyncZeroOrUncapped checks that Present1 with
+// dirty rectangles is never combined with sync interval 0, tearing, or an
+// uncapped swap chain, while paced lightweight frames still use partial
+// redraws with sync interval 1 and uncapped mode still skips unchanged frames.
+func TestPartialPresentNeverUsesSyncZeroOrUncapped(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer func(on bool) { pacing.Uncapped = on }(pacing.Uncapped)
+	defer func(f func(_, _ time.Duration)) { awaitRefresh = f }(awaitRefresh)
+	awaitRefresh = func(_, _ time.Duration) {}
+	defer func(ms uintptr) { latencyTimeout = ms }(latencyTimeout)
+	latencyTimeout = 20
+
+	type callRec struct {
+		sync, flags uintptr
+		partial     bool
+	}
+	var calls []callRec
+	defer func(f func(_, _, _ uintptr, _ *presentParameters) uintptr) { presentCall = f }(presentCall)
+	origPresent := presentCall
+	presentCall = func(sc, sync, flags uintptr, params *presentParameters) uintptr {
+		calls = append(calls, callRec{sync: sync, flags: flags, partial: params != nil})
+		return origPresent(sc, sync, flags, params)
+	}
+
+	// 1. Uncapped mode: never pass dirty rects to Present1, still skip unchanged.
+	pacing.Uncapped = true
+	m := gputest.NewChanging(1)
+	s := m.Scene()
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	if r.ctx1 == 0 {
+		r.Release()
+		t.Skip("no Direct3D 11.1")
+	}
+	if err := r.Render(s); err != nil {
+		r.Release()
+		t.Fatal(err)
+	}
+	// Mark held as if the window were visible so the partial path is exercised.
+	r.held = true
+	before := len(calls)
+	if err := r.Render(s); err != nil {
+		r.Release()
+		t.Fatal(err)
+	}
+	if r.redrew != redrewNothing || len(calls) != before {
+		r.Release()
+		t.Fatalf("uncapped unchanged frame: redrew %v, presents %d; want redrewNothing, 0", r.redrew, len(calls)-before)
+	}
+	for range 10 {
+		m.Change(s)
+		r.held = true
+		if err := r.Render(s); err != nil {
+			r.Release()
+			t.Fatal(err)
+		}
+	}
+	for i, c := range calls {
+		if c.partial {
+			r.Release()
+			t.Fatalf("uncapped present %d used Present1 dirty rects (sync=%d, flags=%#x)", i, c.sync, c.flags)
+		}
+	}
+	r.Release()
+
+	// 2. Paced mode with SetPost and cost.fits(): partial presents must use sync=1, flags=0.
+	pacing.Uncapped = false
+	calls = calls[:0]
+	m = gputest.NewChanging(1)
+	s = m.Scene()
+	r, err = New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	if r.ctx1 == 0 {
+		t.Skip("no Direct3D 11.1")
+	}
+	posted := make(chan func(), 16)
+	r.SetPost(func(fn func()) { posted <- fn })
+	r.cost.period = 16 * time.Millisecond
+	r.cost.estimate = time.Millisecond
+	if err := r.Render(s); err != nil {
+		t.Fatal(err)
+	}
+	partialCount := 0
+	for range 12 {
+		for len(posted) > 0 {
+			(<-posted)()
+		}
+		m.Change(s)
+		r.held = true
+		r.lat.mu.Lock()
+		r.lat.token = true
+		r.lat.mu.Unlock()
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		if r.redrew == redrewPart {
+			partialCount++
+		}
+	}
+	if partialCount == 0 {
+		t.Fatal("paced mode produced no partial frames")
+	}
+	for i, c := range calls {
+		if c.partial && (c.sync != 1 || c.flags != 0) {
+			t.Fatalf("paced partial present %d used sync=%d, flags=%#x; want sync=1, flags=0", i, c.sync, c.flags)
+		}
+	}
 }

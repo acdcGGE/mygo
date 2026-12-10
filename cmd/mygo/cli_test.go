@@ -598,14 +598,17 @@ func TestFileAssociations(t *testing.T) {
 		!strings.Contains(xml, "<mime-type type=\"application/x-notes-sketch\">\n    <comment>Sketch</comment>\n    <glob pattern=\"*.sketch\"/>") {
 		t.Errorf("MIME package:\n%s", xml)
 	}
-	reg, unreg := nsisAssociations(c, "Notes.exe")
-	for _, want := range []string{`"Software\Classes\.md\OpenWithProgids" "com.example.notes.md"`, `"Software\Classes\com.example.notes.note\shell\open\command" "" '"$INSTDIR\Notes.exe" "%1"'`, `"Software\Classes\com.example.notes.md\DefaultIcon" "" "$INSTDIR\Notes.exe,0"`, `"Software\Classes\notes" "URL Protocol"`, "SHChangeNotify"} {
+	reg, unreg, notify := nsisAssociations(c, "Notes.exe")
+	for _, want := range []string{`"Software\Classes\.md\OpenWithProgids" "com.example.notes.md"`, `"Software\Classes\com.example.notes.note\shell\open\command" "" '"$INSTDIR\Notes.exe" "%1"'`, `"Software\Classes\com.example.notes.md\DefaultIcon" "" "$INSTDIR\Notes.exe,0"`, `"Software\Classes\notes" "URL Protocol"`} {
 		if !strings.Contains(reg, want) {
 			t.Errorf("installer registration lacks %s:\n%s", want, reg)
 		}
 	}
 	if !strings.Contains(unreg, `DeleteRegKey HKCU "Software\Classes\com.example.notes.md"`) || !strings.Contains(unreg, `DeleteRegKey HKCU "Software\Classes\notes"`) {
 		t.Errorf("installer unregistration:\n%s", unreg)
+	}
+	if !strings.Contains(notify, "SHChangeNotify") {
+		t.Errorf("installer notification:\n%s", notify)
 	}
 
 	dir := t.TempDir()

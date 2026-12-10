@@ -80,6 +80,11 @@ drawn from it keep time with the sound: after `Pause` it goes on while
 the output plays what it held, and after `Play` it waits until the
 player is heard. `Seek` and `Stop` move it at once.
 
+`Err` reports the first non-`io.EOF` error from a stream decoder. It is nil for
+sound players and streams that reach a clean end. A successful `Seek` clears a
+stream error. `OnEnd` still calls its listeners after a decoder error, so a
+playlist can check `Err` and handle an error instead of advancing normally.
+
 | setting | effect |
 |---|---|
 | `SetVolume(v)` | a gain: 1 as decoded, 0 silent |

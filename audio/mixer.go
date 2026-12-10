@@ -41,7 +41,7 @@ type source interface {
 	// a stream decodes, where it is false. It goes on from the start when
 	// looping.
 	read(dst []float32) (n int, ended bool)
-	seek(frame int64)
+	seek(frame int64, clearErr bool)
 	// setLoop sets whether the source loops, from frame start to end
 	// (0 for its end).
 	setLoop(loop bool, start, end int64)

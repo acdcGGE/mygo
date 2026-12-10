@@ -293,7 +293,7 @@ func (p *Player) Play() {
 		return
 	}
 	if v.ended() {
-		v.src.seek(0)
+		v.src.seek(0, false)
 		v.reset(0)
 	}
 	v.playing = true
@@ -325,7 +325,7 @@ func (p *Player) Stop() {
 		return
 	}
 	v.playing = false
-	v.src.seek(0)
+	v.src.seek(0, false)
 	v.reset(0)
 }
 
@@ -344,8 +344,9 @@ type endListener struct {
 }
 
 // OnEnd calls fn on a goroutine of its own each time the player plays to
-// its end, which a looping player never does, as a playlist plays the
-// next track then. off removes it.
+// its end, including when a stream decoder reports an error. A looping
+// player never ends. Check Err in fn to distinguish an error from a clean
+// end. off removes it.
 func (p *Player) OnEnd(fn func()) (off func()) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -360,6 +361,19 @@ func (p *Player) OnEnd(fn func()) (off func()) {
 	}
 }
 
+// Err reports the first non-io.EOF error from a stream's decoder, or nil when
+// it ended cleanly. A sound player always returns nil. OnEnd still calls its
+// listeners after a decoder error, so they can check Err to distinguish an
+// error from a clean end. A successful Seek clears a stream error.
+func (p *Player) Err() error {
+	mu.Lock()
+	defer mu.Unlock()
+	if s, ok := p.v.src.(interface{ err() error }); ok {
+		return s.err()
+	}
+	return nil
+}
+
 // Seek moves the player to t from the start.
 func (p *Player) Seek(t time.Duration) {
 	mu.Lock()
@@ -372,7 +386,7 @@ func (p *Player) Seek(t time.Duration) {
 	if v.length >= 0 {
 		f = min(f, v.length)
 	}
-	v.src.seek(f)
+	v.src.seek(f, true)
 	v.reset(f)
 }
 

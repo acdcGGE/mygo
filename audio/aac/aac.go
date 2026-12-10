@@ -151,7 +151,8 @@ func skipID3(r io.ReadSeeker) (int64, error) {
 	if _, err := io.ReadFull(r, b[:]); err != nil || string(b[:3]) != "ID3" {
 		return 0, nil
 	}
-	return 10 + int64(b[6]&0x7f)<<21 | int64(b[7]&0x7f)<<14 | int64(b[8]&0x7f)<<7 | int64(b[9]&0x7f), nil
+	size := int64(b[6]&0x7f)<<21 | int64(b[7]&0x7f)<<14 | int64(b[8]&0x7f)<<7 | int64(b[9]&0x7f)
+	return 10 + size, nil
 }
 
 func (d *adts) SampleRate() int { return d.rate }

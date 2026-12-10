@@ -297,3 +297,64 @@ func TestOutsetEdges(t *testing.T) {
 		t.Errorf("outsetEdges of a point = %v, want (10, 10, 11, 11)", r)
 	}
 }
+
+// TestDamageOfSubpixelGlyphColorAtlas checks that ClearType subpixel glyphs
+// (Subpixel: true, Colored: false), which live in ColorAtlas rather than
+// MaskAtlas, are marked damaged when ColorAtlas updates overlap them.
+func TestDamageOfSubpixelGlyphColorAtlas(t *testing.T) {
+	mask := NewAtlas(1, 64, 64)
+	color := NewAtlas(4, 64, 64)
+	u, v, ok := color.Alloc(8, 12)
+	if !ok {
+		t.Fatal("cannot allocate subpixel glyph in color atlas")
+	}
+	pix := make([]byte, 8*12*4)
+	color.Put(u, v, 8, 12, pix, 8*4)
+
+	build := func() *Scene {
+		return &Scene{
+			Width:      200,
+			Height:     200,
+			MaskAtlas:  mask,
+			ColorAtlas: color,
+			Ops:        []Op{{Kind: OpGlyphs, Start: 0, End: 1}},
+			Glyphs: []Glyph{{
+				X: 40, Y: 50, W: 8, H: 12,
+				U: uint16(u), V: uint16(v), UW: 8, VH: 12,
+				Color:    Color{A: 255},
+				Subpixel: true,
+			}},
+		}
+	}
+
+	d := Differ{Reach: 2}
+	d.Diff(build())
+	d.Remember(build())
+
+	// An unrelated MaskAtlas write at the same (u, v) coordinates does not
+	// damage a subpixel glyph that lives in ColorAtlas.
+	mask.Put(u, v, 8, 12, make([]byte, 8*12), 8)
+	if damage, ok := d.Diff(build()); !ok || len(damage) != 0 {
+		t.Fatalf("unrelated mask atlas change: damage %v, ok %v; want none", damage, ok)
+	}
+	d.Remember(build())
+
+	// An unrelated ColorAtlas write elsewhere does not damage the glyph.
+	ou, ov, ok := color.Alloc(8, 12)
+	if !ok {
+		t.Fatal("cannot allocate second slot in color atlas")
+	}
+	color.Put(ou, ov, 8, 12, pix, 8*4)
+	if damage, ok := d.Diff(build()); !ok || len(damage) != 0 {
+		t.Fatalf("non-overlapping color atlas change: damage %v, ok %v; want none", damage, ok)
+	}
+	d.Remember(build())
+
+	// Overwriting the subpixel glyph's ColorAtlas rect must damage its bounds.
+	color.Put(u, v, 8, 12, pix, 8*4)
+	damage, ok := d.Diff(build())
+	want := image.Rect(40, 50, 48, 62)
+	if !ok || len(damage) != 1 || !want.In(damage[0]) {
+		t.Fatalf("overlapping color atlas change on subpixel glyph: damage %v, ok %v; want containing %v", damage, ok, want)
+	}
+}

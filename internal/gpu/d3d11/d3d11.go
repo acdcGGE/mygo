@@ -1046,9 +1046,11 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	} else if r.presentLater != nil {
 		r.cost.read(r.ctx)
 		if r.cost.fits() && r.lat.ready() {
-			// It shows at the next composition, and the next frame builds
-			// after that (latency.go).
-			if err := r.present(0); err != nil {
+			// With the latency object signaled, no frame is queued ahead of the
+			// display, so sync interval 1 still presents at the next VBlank
+			// while keeping FLIP_SEQUENTIAL from canceling or discarding a
+			// queued partial-present frame before scanout.
+			if err := r.present(1); err != nil {
 				return err
 			}
 			r.waitComposed()
@@ -1135,7 +1137,14 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 				r.pipelines.Remember()
 				return false, nil
 			}
-			part, r.redrew = &r.part, redrewPart
+			// Present1 with dirty rectangles relies on DXGI copying the
+			// complement from the previous sequential frame. Uncapped frames
+			// (sync interval 0 / ALLOW_TEARING) and resizing swap chains
+			// (oversized 3-buffer sync-0 transitions) can discard queued
+			// presents or stall cross-buffer copies, so draw those whole.
+			if !r.uncapped && !r.resizing {
+				part, r.redrew = &r.part, redrewPart
+			}
 		}
 	}
 	r.held = false

@@ -898,7 +898,12 @@ type TrayOptions struct {
 	// rate whose unit changes ("60K", then "1.3M"). Otherwise only its
 	// digits share a width.
 	MonospacedTitle bool
-	ToolTip         string
+	ToolTip string
+	// Removable allows the user to remove the icon from the menu bar by
+	// dragging it out while holding ⌘ (macOS). Removal hides the icon
+	// without quitting the app (Visible becomes false and OnVisibleChange
+	// fires); SetVisible(true) brings it back. Ignored on other platforms.
+	Removable bool
 	// Menu is shown when the icon is clicked.
 	Menu *Menu
 }
@@ -910,13 +915,15 @@ type Tray struct {
 	onClick      listeners[func()]
 	onRight      listeners[func()]
 	onAppearance listeners[func()]
+	onVisible    listeners[func(bool)]
 }
 
 type trayHandler struct{ t *Tray }
 
-func (h trayHandler) Clicked()           { fire(&h.t.onClick) }
-func (h trayHandler) RightClicked()      { fire(&h.t.onRight) }
-func (h trayHandler) AppearanceChanged() { fire(&h.t.onAppearance) }
+func (h trayHandler) Clicked()                    { fire(&h.t.onClick) }
+func (h trayHandler) RightClicked()               { fire(&h.t.onRight) }
+func (h trayHandler) AppearanceChanged()          { fire(&h.t.onAppearance) }
+func (h trayHandler) VisibleChanged(visible bool) { fire1(&h.t.onVisible, visible) }
 
 // NewTray adds an icon to the menu bar or notification area. It must be
 // called after the application is ready.
@@ -935,6 +942,9 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 		}
 		if opts.ID != "" {
 			t.native.SetID(opts.ID)
+		}
+		if opts.Removable {
+			t.native.SetRemovable(true)
 		}
 		if len(opts.Icon) > 0 {
 			if err = t.native.SetImage(opts.Icon, opts.IconIsTemplate); err != nil {
@@ -1080,6 +1090,24 @@ func (t *Tray) Dark() bool {
 // or light (see Dark), on the main thread: set the icon drawn for it
 // again.
 func (t *Tray) OnAppearanceChange(fn func()) (off func()) { return t.onAppearance.add(fn, false) }
+
+// Visible reports whether the icon is currently shown. On macOS, it becomes
+// false when the user removes a Removable icon by dragging it out of the
+// menu bar while holding ⌘, or after SetVisible(false).
+func (t *Tray) Visible() bool {
+	return onMainValue(func() bool { return t.native != nil && t.native.Visible() })
+}
+
+// SetVisible shows or hides the icon. Calling SetVisible(true) restores an
+// icon that the user removed from the macOS menu bar with ⌘-drag.
+func (t *Tray) SetVisible(visible bool) { t.do(func(n platform.Tray) { n.SetVisible(visible) }) }
+
+// OnVisibleChange is called on the main thread when the icon's visibility
+// changes, such as when the user removes a Removable icon from the macOS
+// menu bar by dragging it out while holding ⌘.
+func (t *Tray) OnVisibleChange(fn func(visible bool)) (off func()) {
+	return t.onVisible.add(fn, false)
+}
 
 // NotificationOptions configures a desktop notification.
 type NotificationOptions struct {

@@ -1662,12 +1662,23 @@ type TrayHandler interface {
 	// AppearanceChanged tells that the bar the icon shows on turned dark
 	// or light.
 	AppearanceChanged()
+	// VisibleChanged tells that the icon became visible or hidden (for
+	// example, when the user ⌘-drags a removable icon out of the macOS
+	// menu bar).
+	VisibleChanged(visible bool)
 }
 
 // Tray is a status bar / notification area icon.
 type Tray interface {
 	// SetID names the icon across launches (macOS's autosave name).
 	SetID(id string)
+	// SetRemovable allows the user to remove the icon from the menu bar
+	// by dragging it out while holding ⌘ (macOS).
+	SetRemovable(on bool)
+	// Visible reports whether the icon is currently shown.
+	Visible() bool
+	// SetVisible shows or hides the icon.
+	SetVisible(visible bool)
 	// Dark reports whether the bar the icon shows on is dark.
 	Dark() bool
 	SetImage(png []byte, template bool) error

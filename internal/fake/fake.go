@@ -415,7 +415,7 @@ func (b *Backend) Applications() ([]platform.Application, error) {
 }
 
 func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, error) {
-	t := &tray{b: b, h: h}
+	t := &tray{b: b, h: h, visible: true}
 	b.mu.Lock()
 	b.trays = append(b.trays, t)
 	b.trayOrder = append(b.trayOrder, t)
@@ -1629,6 +1629,8 @@ type tray struct {
 	toolTip         string
 	menu            *platform.Menu
 	activatable     bool
+	removable       bool
+	visible         bool
 	popUps          int
 	destroyed       bool
 }
@@ -1644,6 +1646,28 @@ func (t *tray) SetID(id string) {
 	defer t.b.mu.Unlock()
 	t.id = id
 	t.b.trayIDs = append(t.b.trayIDs, id)
+}
+func (t *tray) SetRemovable(on bool) {
+	t.b.mu.Lock()
+	defer t.b.mu.Unlock()
+	t.removable = on
+}
+func (t *tray) Visible() bool {
+	t.b.mu.Lock()
+	defer t.b.mu.Unlock()
+	return t.visible && !t.destroyed
+}
+func (t *tray) SetVisible(visible bool) {
+	t.b.mu.Lock()
+	changed := t.visible != visible && !t.destroyed
+	if !t.destroyed {
+		t.visible = visible
+	}
+	h := t.h
+	t.b.mu.Unlock()
+	if changed && h != nil {
+		h.VisibleChanged(visible)
+	}
 }
 func (t *tray) SetTitleMonospaced(on bool) {
 	if on {
@@ -1706,6 +1730,8 @@ type TrayState struct {
 	ToolTip         string
 	Menu            *platform.Menu
 	Activatable     bool
+	Removable       bool
+	Visible         bool
 	PopUps          int
 	Destroyed       bool
 }
@@ -1720,10 +1746,26 @@ func (b *Backend) TrayStates() []TrayState {
 		states[i] = TrayState{
 			ID: t.id, Image: t.image, ImageIsTemplate: t.imageIsTemplate,
 			Title: t.title, ToolTip: t.toolTip, Menu: t.menu,
-			Activatable: t.activatable, PopUps: t.popUps, Destroyed: t.destroyed,
+			Activatable: t.activatable, Removable: t.removable,
+			Visible: t.visible && !t.destroyed, PopUps: t.popUps, Destroyed: t.destroyed,
 		}
 	}
 	return states
+}
+
+// SetTrayVisible simulates the system hiding or showing the i-th tray icon
+// (for example, when the user ⌘-drags a removable icon out of the macOS menu
+// bar), and tells the icon's listeners.
+func (b *Backend) SetTrayVisible(i int, visible bool) {
+	b.mu.Lock()
+	var t *tray
+	if i >= 0 && i < len(b.trayOrder) {
+		t = b.trayOrder[i]
+	}
+	b.mu.Unlock()
+	if t != nil {
+		t.SetVisible(visible)
+	}
 }
 
 // ClickTray simulates the user clicking the i-th tray icon made, and

@@ -37,6 +37,7 @@ type Backend struct {
 	appMenu    []int
 
 	trays       map[id]*tray
+	trayItems   map[id]*tray
 	hotkeys     map[int]uintptr
 	hkInstalled bool
 
@@ -86,6 +87,7 @@ func New() *Backend {
 		byAccess:   map[id]*accessElement{},
 		menuItems:  map[int][]id{},
 		trays:      map[id]*tray{},
+		trayItems:  map[id]*tray{},
 		hotkeys:    map[int]uintptr{},
 	}
 }

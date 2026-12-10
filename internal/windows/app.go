@@ -496,7 +496,7 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 		// the rest of explorer, so it is not added again: what is left of it
 		// is reclaimed on its own timer.
 		for _, t := range b.trays {
-			if !t.temporary {
+			if !t.temporary && !t.hidden {
 				t.add()
 			}
 		}

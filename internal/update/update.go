@@ -155,7 +155,12 @@ func compareFields(a, b string) int {
 		xnum, ynum := decimal(x), decimal(y)
 		switch {
 		case xnum && ynum:
-			return compareDecimal(x, y)
+			// Fields equal as numbers but written with different digits
+			// (leading zeros) still leave the later fields to compare.
+			if c := compareDecimal(x, y); c != 0 {
+				return c
+			}
+			continue
 		case xnum:
 			return -1 // numbers sort before words
 		case ynum:

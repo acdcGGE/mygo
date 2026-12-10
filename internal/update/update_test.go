@@ -31,6 +31,9 @@ func TestCompare(t *testing.T) {
 		{"1.0.0-99999999999999999999", "1.0.0-100000000000000000000", -1},
 		{"1.0.0-99999999999999999999", "1.0.0--99999999999999999999", -1},
 		{"1.0.0--2", "1.0.0--3", -1}, // hyphenated identifiers are words, not negative numbers
+		{"1.01.2", "1.1.3", -1},      // fields equal as numbers leave the later ones to compare
+		{"2024.1.15", "2024.01.16", -1},
+		{"1.01.2", "1.1.2", 0},
 	} {
 		if got := Compare(c.a, c.b); got != c.want {
 			t.Errorf("Compare(%q, %q) = %d, want %d", c.a, c.b, got, c.want)

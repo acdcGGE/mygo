@@ -93,6 +93,7 @@ playlist can check `Err` and handle an error instead of advancing normally.
 | `SetPreservesPitch(true)` | keeps the pitch at any speed, as HTML media's `preservesPitch`: speech at 1.5× in the voice it was recorded in |
 | `SetLoop(true)` | starts again at the end, without a gap |
 | `SetLoopRange(start, end)` | loops from `end` back to `start`: a tune's intro plays once, then its loop (`end` 0 is the end) |
+| `SetPrimary(true)` | the output plays at this player's rate, and opens again when it changes |
 
 The setters return the player, to chain them. Volume changes, pauses and
 resumes ramp over 5 ms, so none clicks. `audio.SetVolume` sets the volume
@@ -245,12 +246,24 @@ for it; apps that don't, don't.
 
 The output opens when something first plays and closes five seconds after
 everything stopped, so an app that plays nothing keeps no audio device
-busy. It plays at 48 kHz in stereo, about 40 ms ahead; players of other
-rates are resampled as they play. Those that play faster than 48 kHz, a
-sound of 88.2, 96 or 192 kHz or one sped up, go through a low-pass first,
-flat to 20 kHz and 80 dB down from 24 kHz, so that what they have above
-24 kHz does not fold back as a tone you hear; it costs about 1% of a core
-for each such player at 96 kHz.
+busy. It plays in stereo, about 40 ms ahead, at the rate of the voice that
+starts it: a sound of 44.1 kHz is not resampled to 48 kHz first, and the
+system hears the rate the file has, which PipeWire and the other system
+mixers can follow. Players of other rates are resampled as they play.
+Those that play faster than the output, a sound of 88.2, 96 or 192 kHz or
+one sped up, go through a low-pass first, flat to 20 kHz and 80 dB down
+from 24 kHz, so that what they have above 24 kHz does not fold back as a
+tone you hear; it costs about 1% of a core for each such player at 96 kHz.
+
+An app that plays music and effects marks the music primary, so that the
+output takes the music's rate and the effects are mixed into it:
+
+```go
+music.SetPrimary(true).Play()
+```
+
+The output opens again when that rate changes, which drops what it held.
+`audio.OutputRate` says the rate the output plays at.
 
 `audio.SetLatency` sets how far ahead it mixes, as Web Audio's
 `latencyHint`:

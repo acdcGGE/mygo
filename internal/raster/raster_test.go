@@ -268,3 +268,102 @@ func TestMovedClipDrawsAsPlaced(t *testing.T) {
 		t.Fatal("a moved clip draws otherwise than the same clip placed there")
 	}
 }
+
+func TestGlyphsTextCoverageParity(t *testing.T) {
+	// Verify that LUT-accelerated monochrome glyph/mask paths match direct
+	// scene.TextCoverage + blend for all 256 mask levels across opaque,
+	// translucent, thin, and multi-color runs.
+	atlas := &scene.Atlas{W: 256, H: 1, Pix: make([]byte, 256)}
+	for i := range 256 {
+		atlas.Pix[i] = byte(i)
+	}
+	text := scene.TextParams{
+		Contrast:    0.5,
+		GammaRatios: scene.GammaRatios(1.8),
+	}
+	cases := []struct {
+		name  string
+		color scene.Color
+		thin  bool
+		tol   int
+	}{
+		{"opaque-dark", scene.Color{R: 30, G: 100, B: 220, A: 255}, false, 0},
+		{"opaque-light-thin", scene.Color{R: 235, G: 240, B: 245, A: 255}, true, 0},
+		{"translucent", scene.Color{R: 220, G: 70, B: 60, A: 160}, false, 0},
+		{"translucent-thin", scene.Color{R: 40, G: 160, B: 90, A: 128}, true, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bg := scene.Color{R: 245, G: 242, B: 238, A: 255}
+			s := &scene.Scene{
+				Width:     256,
+				Height:    1,
+				Clear:     bg,
+				Text:      text,
+				MaskAtlas: atlas,
+				Glyphs: []scene.Glyph{
+					{X: 0, Y: 0, U: 0, V: 0, UW: 256, VH: 1, Color: tc.color, Thin: tc.thin},
+				},
+				Ops: []scene.Op{
+					{Kind: scene.OpGlyphs, Start: 0, End: 1},
+				},
+			}
+			dst := NewImage(256, 1)
+			Render(dst, s)
+
+			tint := tc.color.Premul(1)
+			col := unpremul(tint)
+			boost := float32(0)
+			if tc.thin {
+				boost = scene.ThinBoost
+			}
+			for m := range 256 {
+				want := []byte{bg.B, bg.G, bg.R, bg.A}
+				if m > 0 {
+					a := scene.TextCoverage(float32(m)/255, col, text.Contrast, boost, text.GammaRatios)
+					blend(want, tint, a)
+				}
+				got := dst.Pix[4*m : 4*m+4]
+				for ch := range 4 {
+					diff := int(got[ch]) - int(want[ch])
+					if diff < 0 {
+						diff = -diff
+					}
+					if diff > tc.tol {
+						t.Fatalf("mask %d channel %d: got %d, want %d (diff %d > %d)", m, ch, got[ch], want[ch], diff, tc.tol)
+					}
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkGlyphsTextCoverage(b *testing.B) {
+	const w, h = 1280, 720
+	atlas := &scene.Atlas{W: w, H: h, Pix: make([]byte, w*h)}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if (x+y)%17 == 0 {
+				atlas.Pix[y*w+x] = byte((x*7 + y*13) % 256)
+			}
+		}
+	}
+	s := &scene.Scene{
+		Width:     w,
+		Height:    h,
+		Clear:     scene.Color{R: 255, G: 255, B: 255, A: 255},
+		Text:      scene.TextParams{Contrast: 0.5, GammaRatios: scene.GammaRatios(1.8)},
+		MaskAtlas: atlas,
+		Glyphs: []scene.Glyph{
+			{X: 0, Y: 0, U: 0, V: 0, UW: w, VH: h, Color: scene.Color{R: 30, G: 100, B: 220, A: 255}},
+		},
+		Ops: []scene.Op{
+			{Kind: scene.OpGlyphs, Start: 0, End: 1},
+		},
+	}
+	dst := NewImage(w, h)
+	b.ReportAllocs()
+	for b.Loop() {
+		Render(dst, s)
+	}
+}

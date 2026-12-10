@@ -7128,7 +7128,9 @@ make it work, and phones a fourth:
   pure Go (`dsstore.go`, byte-identical to dmgbuild's `ds_store` package)
   that lays out the Finder window in a folder, `hdiutil` creates a writable
   HFS+ image of it, as large as its files need (APFS where HFS+ fails, as
-  on macOS 26.7.1), the CLI sets the volume's
+  on macOS 26.7.1), the CLI attaches it (again while `hdiutil` says
+  "no mountable file systems" of it, as it now and then does on GitHub's
+  macOS runners, or a resource is busy) and sets the volume's
   Finder flags, then `hdiutil convert` compresses it with LZMA.
   No AppleScript or Finder automation is involved, so it works headless and
   in CI. The image is signed with a real identity and, with `macos.notarize`,

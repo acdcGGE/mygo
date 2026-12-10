@@ -275,7 +275,11 @@ func (d *decoder) frameAt(off int64) (int64, bool) {
 	if err != nil || f.Channels.Count() != int(d.info.NChannels) {
 		return 0, false
 	}
-	return int64(f.SampleNumber()), true
+	sample := f.SampleNumber()
+	if f.HasFixedBlockSize && d.info.BlockSizeMin > 0 {
+		sample = f.Num * uint64(d.info.BlockSizeMin)
+	}
+	return int64(sample), true
 }
 
 // codec decodes FLAC frames, each an MP4's packet.

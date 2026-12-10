@@ -715,10 +715,17 @@ func cursorHandle(c platform.Cursor) uintptr {
 	return h
 }
 
+// imeEnabled reports whether to associate the window's IMM context.
+// Without input methods, the window has no input context: keys type the
+// layout's characters, as WM_CHAR, as winit's do. A password field
+// (Traits.Secure) has none either, so no candidate window shows what is
+// typed in it.
+func imeEnabled(t platform.TextInputState) bool {
+	return t.Active && !t.NoInputMethod && !t.Traits.Secure
+}
+
 func (s *surface) SetTextInput(t platform.TextInputState) {
-	// Without input methods, the window has no input context: keys type
-	// the layout's characters, as WM_CHAR, as winit's do.
-	active, caret := t.Active && !t.NoInputMethod, t.Caret
+	active, caret := imeEnabled(t), t.Caret
 	if s.input.Active && s.input.Client != t.Client {
 		s.clientComposition.Reset()
 		if himc, _, _ := procImmGetContext.Call(s.hwnd); himc != 0 {

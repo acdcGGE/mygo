@@ -7067,7 +7067,8 @@ make it work, and phones a fourth:
   app gets a signed uninstaller too, as with Tauri: `!uninstfinalize`
   (NSIS 3.08 and later) makes makensis run `mygo sign-uninstaller` on the
   uninstaller it generates, before it puts it into the installer, and the
-  CLI signs it as it signs the app. The executable and the Windows
+  CLI signs it as it signs the app; an older makensis stops the build
+  rather than ship an unsigned uninstaller. The executable and the Windows
   configuration reach it through the environment (`MYGO_SIGNER`,
   `MYGO_SIGN_SETTINGS`), since NSIS reads `$` in the script as its own
   syntax. Linux

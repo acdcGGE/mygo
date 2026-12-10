@@ -1318,6 +1318,15 @@ func (w *window) CallAsyncFunction(body string, cb func(string, error)) {
 func (w *window) SetZoom(f float64) { webkitWebViewSetZoomLevel(w.web, f*cmp.Or(w.pageScale, 1)) }
 func (w *window) Zoom() float64     { return webkitWebViewGetZoomLevel(w.web) / cmp.Or(w.pageScale, 1) }
 
+// SetMemoryTarget does nothing: WebKitGTK's memory pressure settings are
+// its web contexts', set as they are made, not a page's.
+func (w *window) SetMemoryTarget(platform.MemoryTarget) {}
+
+// Suspend can't: WebKitGTK has no API to suspend a page.
+func (w *window) Suspend(cb func(error)) { cb(platform.ErrUnsupported) }
+func (w *window) Resume()                {}
+func (w *window) IsSuspended() bool      { return false }
+
 func (w *window) SetUserAgent(ua string) {
 	settings := webkitWebViewGetSettings(w.web)
 	suffix := w.opts.UserAgentSuffix

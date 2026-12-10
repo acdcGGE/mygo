@@ -154,7 +154,8 @@ var ErrUpdatesDisabled = errors.New("mygo: updates are not enabled for this buil
 
 // Update is a newer version of the app, found by Updater.Check.
 type Update struct {
-	// Version of the update, and its release notes in Markdown.
+	// Version of the update, and its release notes in Markdown. Notes can
+	// include the releases between the running version and this update.
 	Version string
 	Notes   string
 	// Date is when the update was built.
@@ -253,7 +254,9 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 	if update.Compare(m.Version, current) <= 0 {
 		return nil, nil
 	}
-	up := &Update{Version: m.Version, Notes: m.Notes, manifest: m, key: key, current: current, source: src}
+	notes := m.NotesSince(current)
+	m.Changelog = nil // The installer only needs the archive and delta metadata.
+	up := &Update{Version: m.Version, Notes: notes, manifest: m, key: key, current: current, source: src}
 	up.Date, _ = time.Parse(time.RFC3339, m.Date)
 	return up, nil
 }

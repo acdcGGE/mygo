@@ -92,6 +92,13 @@ The release notes are the section of the version in `CHANGELOG.md`
 `## [1.2.0] - 2026-09-19` as in [Keep a Changelog](https://keepachangelog.com).
 When the file exists, it must have that section.
 
+The manifest keeps that section in `notes` for older clients. It can
+also include notes for up to 20 earlier releases, newest first, in
+`changelog`. This adds at most 64 KiB of encoded JSON and leaves the whole
+manifest within the updater's 1 MiB limit. When space runs out, the
+oldest sections are left out. Stable releases carry stable history,
+and prereleases can include earlier previews.
+
 Publish the files where `updates` points to:
 
 - **GitHub**: `mygo build -upload` uploads them, with the installers, to a
@@ -260,7 +267,10 @@ func checkForUpdates(ctx context.Context) {
 ```
 
 - `Check` returns the newer version, with its `Version`, `Notes` and
-  `Date`, or nil when the app is up to date.
+  `Date`, or nil when the app is up to date. If the manifest has notes
+  for skipped releases, `Notes` shows each version newer than the
+  running app under its own heading, newest first. Single-version
+  upgrades and manifests without history keep the target's notes as is.
 - `Install` downloads the archive, or the delta of the running version,
   checks its signature, and replaces the app. The progress callback gets
   the bytes of the delta, and when the delta fails, starts over with those

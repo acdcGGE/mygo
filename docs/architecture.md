@@ -2053,6 +2053,14 @@ Package `i18n` is a leaf (it imports golang.org/x/text/language only):
   records Node's Intl for every formatting locale, with the full matrix
   compressed in `testdata/relative_time_icu.json.gz`; the tests name the
   CLDR/ICU data differences explicitly.
+- **Lists** (`list.go`) join already formatted strings using the patterns
+  of the pinned cldr-misc-full tarball, in `list_tables.go`, a compressed
+  blob reached only by `NewListFormatter`. The generator checks that
+  each pattern has `{0}` before `{1}`, once each; formatting expands the
+  nested start/middle/end patterns in linear time, allocating only the
+  result. Spanish and Hebrew endings follow ICU's contextual rules, not
+  just CLDR's templates. `scripts/list-golden.ts` records Node's Intl for
+  every formatting locale in `testdata/list_icu.json.gz`.
 - **MessageFormat** (`message.go`, `format.go`) parses ICU's syntax as
   ICU's MessagePattern does (apostrophe mode DOUBLE_OPTIONAL, `#` only in
   a plural's own cases), and formats numbers and dates with the

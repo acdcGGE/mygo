@@ -64,12 +64,12 @@ func copyUTF16(dst []uint16, s string) {
 }
 
 type tray struct {
-	b     *Backend
-	h     platform.TrayHandler
-	id    uint32
-	icon  uintptr
-	tip   string
-	menu  *platform.Menu
+	b      *Backend
+	h      platform.TrayHandler
+	id     uint32
+	icon   uintptr
+	tip    string
+	menu   *platform.Menu
 	added  bool
 	hidden bool
 	// refused is whether the notification area refused the icon's last

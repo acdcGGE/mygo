@@ -898,7 +898,7 @@ type TrayOptions struct {
 	// rate whose unit changes ("60K", then "1.3M"). Otherwise only its
 	// digits share a width.
 	MonospacedTitle bool
-	ToolTip string
+	ToolTip         string
 	// Removable allows the user to remove the icon from the menu bar by
 	// dragging it out while holding ⌘ (macOS). Removal hides the icon
 	// without quitting the app (Visible becomes false and OnVisibleChange

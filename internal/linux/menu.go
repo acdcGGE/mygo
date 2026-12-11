@@ -599,6 +599,9 @@ type tray struct {
 	template     bool
 	imageDark    bool
 	imageApplied bool
+	// hidden is SetVisible(false): the indicator is Passive, which panels
+	// hide.
+	hidden bool
 	// title, tip and spec are the title, tooltip and menu the app set
 	// last, and pending tells that some waited for the watcher
 	// (trayhost.go).
@@ -762,6 +765,25 @@ func whiten(data []byte) ([]byte, error) {
 // SetID does nothing: the indicator's ID is given as it is made
 // (NewTray), and panels place indicators themselves.
 func (t *tray) SetID(string) {}
+
+// SetRemovable does nothing: panels keep their own settings of which
+// icons show.
+func (t *tray) SetRemovable(bool) {}
+
+func (t *tray) Visible() bool { return t.ind != 0 && !t.hidden }
+
+// SetVisible shows or hides the icon, through the indicator's status.
+func (t *tray) SetVisible(visible bool) {
+	if t.ind == 0 || visible == !t.hidden {
+		return
+	}
+	t.hidden = !visible
+	if visible {
+		appIndicatorSetStatus(t.ind, 1) // ACTIVE
+	} else {
+		appIndicatorSetStatus(t.ind, 0) // PASSIVE
+	}
+}
 
 func (t *tray) SetTitle(title string) {
 	if t.held() {

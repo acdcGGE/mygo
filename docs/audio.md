@@ -144,7 +144,7 @@ box. Import a format's package for its side effect, as with package
 | `audio/vorbis` | Ogg Vorbis | [jfreymuth/oggvorbis](https://github.com/jfreymuth/oggvorbis) |
 | `audio/mp3` | MP3 | [hajimehoshi/go-mp3](https://github.com/hajimehoshi/go-mp3) |
 | `audio/flac` | FLAC, in MP4 too | [mewkiz/flac](https://github.com/mewkiz/flac) |
-| `audio/aac` | AAC-LC: in MP4 (.m4a), and ADTS (.aac) | [tphakala/go-aac](https://github.com/tphakala/go-aac), under the LGPL |
+| `audio/aac` | AAC-LC: in MP4 (.m4a), and ADTS (.aac) | AudioToolbox on macOS and Media Foundation on Windows; [tphakala/go-aac](https://github.com/tphakala/go-aac), under the LGPL, elsewhere |
 | `audio/mp4` | MP4 (.m4a, .mp4, .m4s), with Apple Lossless (ALAC) | built in |
 
 A file that starts with an ID3 tag, as MP3s do and some FLAC and AAC
@@ -238,9 +238,11 @@ mp4.RegisterCodec("Opus", func(config []byte) (mp4.Codec, error) {
 ```
 
 HE-AAC (AAC+, with SBR) does not decode: its files fail to open, and
-`Decodable` says so. go-aac is under the LGPL 2.1 or later, unlike MyGo:
-an app that imports `audio/aac` links it, and takes on the LGPL's terms
-for it; apps that don't, don't.
+`Decodable` says so. On macOS and Windows, `audio/aac` calls the operating
+system's AudioToolbox or Media Foundation decoder through pure Go, so those
+builds contain no LGPL codec. Linux, iOS, and other targets use
+[tphakala/go-aac](https://github.com/tphakala/go-aac), which is under the LGPL
+2.1 or later.
 
 ## The output
 

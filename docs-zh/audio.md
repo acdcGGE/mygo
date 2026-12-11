@@ -98,7 +98,7 @@ WAV（8 到 32 位整数 PCM，32 或 64 位浮点）开箱即支持。要启用
 | `audio/vorbis` | Ogg Vorbis | [jfreymuth/oggvorbis](https://github.com/jfreymuth/oggvorbis) |
 | `audio/mp3` | MP3 | [hajimehoshi/go-mp3](https://github.com/hajimehoshi/go-mp3) |
 | `audio/flac` | FLAC，也支持 MP4 容器中的 FLAC | [mewkiz/flac](https://github.com/mewkiz/flac) |
-| `audio/aac` | AAC-LC：支持 MP4（.m4a）和 ADTS（.aac） | [tphakala/go-aac](https://github.com/tphakala/go-aac)，采用 LGPL 许可 |
+| `audio/aac` | AAC-LC：支持 MP4（.m4a）和 ADTS（.aac） | macOS 使用 AudioToolbox，Windows 使用 Media Foundation；其他平台使用 [tphakala/go-aac](https://github.com/tphakala/go-aac) |
 | `audio/mp4` | MP4（.m4a、.mp4、.m4s），含 Apple Lossless（ALAC） | 内置 |
 
 以 ID3 标签开头的文件（MP3 如此，部分 FLAC 和 AAC 文件也如此），按标签之后的格式处理。
@@ -167,7 +167,7 @@ mp4.RegisterCodec("Opus", func(config []byte) (mp4.Codec, error) {
 })
 ```
 
-不支持解码 HE-AAC（AAC+，带 SBR）：这类文件打开会失败，`Decodable` 也会这样表明。go-aac 采用 LGPL 2.1 或更高版本的许可，这一点与 MyGo 不同：导入 `audio/aac` 的应用会链接它，并须遵守 LGPL 对该库的条款；不导入的应用则不受影响。
+不支持解码 HE-AAC（AAC+，带 SBR）：这类文件打开会失败，`Decodable` 也会这样表明。macOS 和 Windows 通过纯 Go 调用系统的 AudioToolbox 或 Media Foundation，因此这两个平台不会链接 LGPL 编解码库。Linux、iOS 和其他平台使用 [tphakala/go-aac](https://github.com/tphakala/go-aac)，该库采用 LGPL 2.1 或更高版本许可。
 
 ## 输出
 

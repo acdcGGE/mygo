@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,7 +20,7 @@ func TestTransparentNativeUIWindowEdges(t *testing.T) {
 	// is over its blue, not over its own border.
 	back := newWindow(t, mygo.WindowOptions{
 		X: 10, Y: 10, Width: 460, Height: 360, Frameless: true,
-		Content: ui.View(func() { setBackground(style.RGB(0, 0, 255)) }),
+		Content: ui.View(func(c *ui.Context) { c.Root().Background(ui.RGB(0, 0, 255)) }),
 	})
 	blue := func(r, g, b uint8) bool { return b > 200 && r < 60 && g < 60 }
 	eventually(t, "the blue window on the screen", func() bool {
@@ -33,11 +32,11 @@ func TestTransparentNativeUIWindowEdges(t *testing.T) {
 	front := newWindow(t, mygo.WindowOptions{
 		X: 40, Y: 40, Width: 400, Height: 300,
 		Frameless: true, Transparent: true, DisableShadow: true, AlwaysOnTop: true,
-		Content: ui.View(func() {
-			clearBackground()
-			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(24), style.Background(style.RGB(20, 160, 60))).
-					Draw(countFrames(&frames))
+		Content: ui.View(func(c *ui.Context) {
+			frames.Add(1)
+			c.Root().Background(ui.Transparent)
+			ui.Column(c).Fill().Padding(8).Children(func() {
+				ui.Column(c).Fill().Radius(24).Background(ui.RGB(20, 160, 60))
 			})
 		}),
 	})

@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -51,11 +50,14 @@ func TestWebViewColorScheme(t *testing.T) {
 		{"another session", mygo.PageOptions{Session: mygo.NewSession("color-scheme-e2e")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			view := ui.NewSignal[*mygo.WebView](nil)
+			var view *mygo.WebView // main thread only
 			var frames atomic.Int32
-			w := newWindow(t, mygo.WindowOptions{Title: "Web view color scheme", Width: 300, Height: 200, Content: ui.View(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Draw(countFrames(&frames)).Children(func() {
-					webViewSlot(view, style.Grow(1))
+			w := newWindow(t, mygo.WindowOptions{Title: "Web view color scheme", Width: 300, Height: 200, Content: ui.View(func(c *ui.Context) {
+				frames.Add(1)
+				ui.Column(c).Fill().Children(func() {
+					if view != nil {
+						ui.WebView(c, view).Fill()
+					}
 				})
 			})})
 			eventually(t, "a frame", func() bool { return frames.Load() > 0 })
@@ -66,7 +68,7 @@ func TestWebViewColorScheme(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mygo.RunOnMain(func() { view.Set(v) })
+			mygo.RunOnMain(func() { view = v; w.Invalidate() })
 			v.Page().LoadHTML(`<!doctype html><meta name="color-scheme" content="light dark"><style>
 body { background: rgb(255, 255, 255); }
 @media (prefers-color-scheme: dark) { body { background: rgb(0, 0, 0); } }

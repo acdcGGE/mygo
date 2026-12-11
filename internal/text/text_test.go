@@ -511,7 +511,7 @@ func paintPage(s *System, f *Font, first, n uint32) {
 	s.BeginFrame()
 	for range 3 {
 		for id := first; id < first+n; id++ {
-			s.Glyph(f, id, 1, 0, 0, false, true)
+			s.Glyph(f, id, 1, 0, 0, false)
 		}
 		if !s.Full() {
 			break
@@ -541,7 +541,7 @@ func TestMakeRoomKeepsRecentGlyphs(t *testing.T) {
 		page(100)
 	}
 	s.BeginFrame()
-	s.Glyph(f, 100, 1, 0, 0, false, true)
+	s.Glyph(f, 100, 1, 0, 0, false)
 	s.leftOut(false, 20, 20)
 	s.MakeRoom()
 	s.EndFrame()

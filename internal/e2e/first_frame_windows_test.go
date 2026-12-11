@@ -74,8 +74,8 @@ func TestContentWindowShowsFrameDrawnHidden(t *testing.T) {
 	var w *mygo.Window
 	var ready atomic.Bool
 	mygo.RunOnMain(func() {
-		w = newWindow(t, mygo.WindowOptions{Hidden: true, Width: 320, Height: 240, Content: ui.View(func() {
-			setBackground(style.RGB(30, 30, 30))
+		w = newWindow(t, mygo.WindowOptions{Hidden: true, Width: 320, Height: 240, Content: ui.View(func(c *ui.Context) {
+			c.Root().Background(ui.RGB(30, 30, 30))
 		})})
 		w.OnReadyToShow(func() { ready.Store(true) })
 	})

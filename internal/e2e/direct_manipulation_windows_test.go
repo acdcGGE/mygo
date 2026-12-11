@@ -8,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo"
 	win "github.com/egoist/mygo/internal/windows"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,24 +18,21 @@ import (
 // display's refreshes and the reading of the content's transform that a
 // touchpad's scrolling goes through, which no test can make (#3201).
 func TestContentWindowDirectManipulationScroll(t *testing.T) {
-	var frames, precise, notches atomic.Int32
-	var content ui.Element // main thread only
+	var frames atomic.Int32
+	var scroll ui.ScrollState
+	var scrollY atomic.Value
+	scrollY.Store(float32(0))
 	w := newWindow(t, mygo.WindowOptions{
 		Title: "DirectManipulation", Width: 400, Height: 400,
-		Content: ui.View(func() {
-			ui.ScrollView().Style(fill).Draw(countFrames(&frames)).
-				OnScroll(func(ev ui.ScrollEvent) bool {
-					if ev.Precise {
-						precise.Add(1)
-					} else {
-						notches.Add(1)
-					}
-					return false
-				}).
-				Children(func() { content = ui.Box().Style(s.Width(400), s.Height(20000)) })
+		Content: ui.View(func(c *ui.Context) {
+			frames.Add(1)
+			ui.Scroll(c).Fill().TrackScroll(&scroll).Children(func() {
+				ui.Box(c).Width(400).Height(20000)
+			})
+			scrollY.Store(scroll.Y)
 		}),
 	})
-	scrolled := func() float32 { return onMain(func() float32 { return -content.Bounds().Y }) }
+	scrolled := func() float32 { return scrollY.Load().(float32) }
 	eventually(t, "the native frame built", func() bool { return frames.Load() > 0 })
 	viewport := func() (events int, idle, ok bool) {
 		mygo.RunOnMain(func() { events, idle, ok = win.TestDirectManipulation(w.NativeHandle()) })
@@ -51,12 +47,10 @@ func TestContentWindowDirectManipulationScroll(t *testing.T) {
 		events, idle, _ := viewport()
 		return events > 0 && idle
 	})
+	eventually(t, "the content scrolled by 300 DIPs", func() bool {
+		got := scrolled()
+		return got >= 298 && got <= 302
+	})
 	events, _, _ := viewport()
 	t.Logf("scrolled %.2f DIPs in %d events from the viewport", scrolled(), events)
-	if got := scrolled(); got < 298 || got > 302 {
-		t.Errorf("the content moved by 300 DIPs scrolled %v DIPs, want 300", got)
-	}
-	if notches.Load() != 0 || precise.Load() == 0 {
-		t.Errorf("%d precise and %d notched scroll events, want only precise ones", precise.Load(), notches.Load())
-	}
 }

@@ -85,8 +85,10 @@ const (
 	pixelFormatRGBA16Float = 115
 	pixelFormatRGBA32Float = 125
 
-	// gpuFamilyMac2 is MTLGPUFamilyMac2.
-	gpuFamilyMac2 = 2002
+	// gpuFamilyMac2 is MTLGPUFamilyMac2, gpuFamilyApple10
+	// MTLGPUFamilyApple10.
+	gpuFamilyMac2    = 2002
+	gpuFamilyApple10 = 1010
 
 	usageShaderRead   = 1
 	usageRenderTarget = 4
@@ -438,6 +440,10 @@ type Renderer struct {
 	// ones, as Intel's Haswell (#1566), draw every batch with the general
 	// pipeline, and their batches are not separated by class.
 	canSpecialize bool
+	// maxTexture is the most pixels a side of the device's textures:
+	// 16,384, or 32,768 on Apple10's GPUs. Metal aborts the process on a
+	// texture larger than that.
+	maxTexture int
 	// formats has what draws into BGRA8 targets, as frames do, and into
 	// RGBA16Float ones, as frames showing colors outside the sRGB gamut do
 	// (SetWide), made for the first of those; cur is that of the target
@@ -632,7 +638,12 @@ func (r *Renderer) init() (err error) {
 	// Haswell GPU on macOS 14 (through OpenCore Legacy Patcher) hung in
 	// a frame drawn while two of them compiled (#1566). GPUs older than
 	// the Mac2 family keep to the general pipeline, from the first frame.
-	r.canSpecialize = respondsTo(r.device, "supportsFamily:") && byte(send(r.device, "supportsFamily:", gpuFamilyMac2)) != 0
+	families := respondsTo(r.device, "supportsFamily:")
+	r.canSpecialize = families && byte(send(r.device, "supportsFamily:", gpuFamilyMac2)) != 0
+	r.maxTexture = 16384
+	if families && byte(send(r.device, "supportsFamily:", gpuFamilyApple10)) != 0 {
+		r.maxTexture = 32768
+	}
 	return nil
 }
 
@@ -1076,32 +1087,34 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		delete(r.images, img.ID())
 		t = nil
 	}
+	// An image larger than textures can be goes to a smaller one.
+	w, h := gpu.TextureSize(img.W, img.H, r.maxTexture)
 	if t == nil {
-		pix := img.Pixels()
+		pix := gpu.TexturePixels(img, w, h)
 		if pix == nil {
 			return 0
 		}
-		tex := r.newTexture(img.W, img.H, pixelFormatRGBA8Unorm, usageShaderRead, pix, img.W*4)
+		tex := r.newTexture(w, h, pixelFormatRGBA8Unorm, usageShaderRead, pix, w*4)
 		if tex == 0 {
 			return 0
 		}
-		t = &texture{tex: tex, w: img.W, h: img.H, ver: img.Version()}
+		t = &texture{tex: tex, w: w, h: h, ver: img.Version()}
 		r.images[img.ID()] = t
 		img.Uploaded()
-	} else if t.w != img.W || t.h != img.H {
-		if pix := img.Pixels(); pix != nil {
-			tex := r.newTexture(img.W, img.H, pixelFormatRGBA8Unorm, usageShaderRead, pix, img.W*4)
+	} else if t.w != w || t.h != h {
+		if pix := gpu.TexturePixels(img, w, h); pix != nil {
+			tex := r.newTexture(w, h, pixelFormatRGBA8Unorm, usageShaderRead, pix, w*4)
 			if tex == 0 {
 				return 0
 			}
 			release(&t.tex)
-			t.tex, t.w, t.h, t.ver = tex, img.W, img.H, img.Version()
+			t.tex, t.w, t.h, t.ver = tex, w, h, img.Version()
 			img.Uploaded()
 		}
 	} else if t.ver != img.Version() {
-		if pix := img.Pixels(); pix != nil {
+		if pix := gpu.TexturePixels(img, w, h); pix != nil {
 			r.waitLast() // frames in flight read this texture
-			msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(img.W*4))
+			msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(w), H: uint(h), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(w*4))
 			t.ver = img.Version()
 			img.Uploaded()
 		}
@@ -1239,6 +1252,9 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
 // drawCanvas draws a canvas into its texture, unless it holds its version
 // already.
 func (r *Renderer) drawCanvas(cb id, c *scene.Image) error {
+	if c.W > r.maxTexture || c.H > r.maxTexture {
+		return nil // larger than textures can be: it shows nothing
+	}
 	if r.canvases == nil {
 		r.canvases = map[uint64]*canvasTexture{}
 	}
@@ -1632,6 +1648,9 @@ func (r *Renderer) syncStops(d *drawState) error {
 // BGRA8 whatever the frame's format, as internal/raster computes them,
 // and returns it, or 0.
 func (r *Renderer) blurImage(cb id, img *scene.Image, bk scene.Backdrop) uintptr {
+	if img.W > r.maxTexture || img.H > r.maxTexture {
+		return 0 // its texture is smaller than bk's pixels say
+	}
 	src := id(r.imageTexture(img))
 	w, h := bk.Size()
 	f := &r.formats[0]

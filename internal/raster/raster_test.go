@@ -248,6 +248,32 @@ func TestThinLineCoverage(t *testing.T) {
 	}
 }
 
+func TestScaledClipDrawsAsPlaced(t *testing.T) {
+	// A rounded clip scaled with its element covers what the same clip
+	// placed and sized there covers, to the pixel, as the GPU's
+	// renderers cut it (#3340).
+	draw := func(clip scene.Op) *Image {
+		s := &scene.Scene{Width: 120, Height: 100, Clear: scene.Color{R: 255, G: 255, B: 255, A: 255}, Ops: []scene.Op{
+			clip,
+			{Kind: scene.OpFill, Rect: scene.Rect{W: 120, H: 100}, Color: scene.Color{R: 37, G: 99, B: 235, A: 255}},
+			{Kind: scene.OpPopClip},
+		}}
+		dst := NewImage(s.Width, s.Height)
+		Render(dst, s)
+		return dst
+	}
+	m := scene.Translation(10, 10).Mul(scene.Scaling(0.75, 0.75)).Mul(scene.Translation(-10, -10))
+	for _, continuous := range []bool{false, true} {
+		scaled := draw(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 10, Y: 10, W: 80, H: 60}, Radii: [4]float32{16, 16, 16, 16},
+			Transform: m, Continuous: continuous})
+		placed := draw(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 10, Y: 10, W: 60, H: 45}, Radii: [4]float32{12, 12, 12, 12},
+			Continuous: continuous})
+		if !bytes.Equal(scaled.Pix, placed.Pix) {
+			t.Errorf("continuous %v: a scaled clip draws otherwise than the same clip placed there", continuous)
+		}
+	}
+}
+
 func TestMovedClipDrawsAsPlaced(t *testing.T) {
 	// A rounded clip moved by a translation covers what the same clip
 	// placed there covers, to the pixel.

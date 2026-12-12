@@ -581,6 +581,7 @@ func Shared() *System { return shared() }
 // race over nor invalidate each other's atlases. An app's windows share
 // Shared.
 func New() *System {
+	releaseClosedFonts()
 	s := newSystem()
 	s.apart = true
 	s.closer = closeWhenUnreachable
@@ -599,6 +600,7 @@ func New() *System {
 // nothing else; the Use functions it called stay, which only let layouts
 // do what their Params ask for.
 func (s *System) Reuse() {
+	releaseClosedFonts()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lang != "" {
@@ -751,16 +753,27 @@ func closeWhenUnreachable(s *System) {
 		left := runtime.AddCleanup(s, closeEngine, c)
 		s.closeNow = func() {
 			left.Stop()
+			if l, ok := c.(laterReleaser); ok {
+				l.releaseLater()
+			}
 			closeEngine(c)
 		}
 	}
 }
 
+// laterReleaser is an engine whose native fonts, once it closed through
+// CloseEngine, the goroutines making and closing Systems release
+// (nativeFonts.releaseLater).
+type laterReleaser interface{ releaseLater() }
+
 // CloseEngine closes the engine of a System New made at once, on the
 // caller's goroutine, rather than once the System is unreachable on a
 // cleanup goroutine of the runtime, as package ui does with the text
 // systems of ended Testers it doesn't keep. Nothing may use the System
-// after.
+// after. The native fonts of its Fonts found unreachable after go as the
+// next System is made (New), readied (Reuse) or closed, on that
+// goroutine: none goes on the cleanup goroutines that find them, which
+// may run while a Tester counts a frame's allocations.
 func (s *System) CloseEngine() {
 	s.mu.Lock()
 	f := s.closeNow
@@ -769,6 +782,7 @@ func (s *System) CloseEngine() {
 	if f != nil {
 		f()
 	}
+	releaseClosedFonts()
 }
 
 // closeEngine closes an engine whose System is unreachable, one engine at

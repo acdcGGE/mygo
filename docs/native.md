@@ -583,6 +583,12 @@ request:
    by CFNetwork, with setup scripts; on Linux GIO's default proxy
    resolver, as WebKitGTK. Without an answer, requests go direct.
 
+Apps with their own proxy selection can use `netproxy.System(req.URL)`
+in a custom `http.Transport.Proxy` function. It goes straight to the
+system resolver, so the app can apply its own overrides and bypass rules
+before asking the system. It returns `nil` for a direct connection,
+including loopback.
+
 The system's answer for a scheme and host is kept for 5 seconds, so
 turning the proxy on or off, or changing it, applies to the requests that
 follow while the app runs. Requests under way, such as a download or a

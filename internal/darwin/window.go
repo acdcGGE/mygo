@@ -3,6 +3,8 @@
 package darwin
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -190,6 +192,9 @@ type window struct {
 }
 
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {
+	if !webViewBuilt && !o.Surface {
+		return nil, errBuiltWithoutWebView
+	}
 	w := &window{b: b, h: h, opts: o, trafficLights: o.TrafficLightPosition, downloads: map[id][2]string{}}
 	if p, ok := o.Parent.(*window); ok && p != nil {
 		w.parent = p
@@ -466,7 +471,7 @@ func (w *window) fillWindow(content NSRect, radius int) {
 
 // createContent creates the web view or the surface, in w.view.
 func (w *window) createContent(content NSRect) {
-	if w.opts.Surface {
+	if w.opts.Surface || !webViewBuilt {
 		w.createSurface(content)
 	} else {
 		w.createWebView(content)
@@ -1085,6 +1090,9 @@ func (w *window) IsAlwaysOnTop() bool {
 }
 
 func (w *window) Show() {
+	if inputRegionShown != nil {
+		defer inputRegionShown(w)
+	}
 	if w.popover != 0 {
 		w.showPopover()
 		return
@@ -1375,6 +1383,9 @@ func (w *window) dismissFlyout() {
 }
 
 func (w *window) ShowInactive() {
+	if inputRegionShown != nil {
+		defer inputRegionShown(w)
+	}
 	if w.popover != 0 {
 		w.showPopover()
 		return
@@ -1391,6 +1402,9 @@ func (w *window) ShowInactive() {
 }
 
 func (w *window) Hide() {
+	if inputRegionShown != nil {
+		defer inputRegionShown(w)
+	}
 	if w.popover != 0 {
 		w.hidePopover()
 		return
@@ -1994,10 +2008,20 @@ func (w *window) CallAsyncFunction(body string, cb func(string, error)) {
 		cb("", errors.New("mygo: Eval requires macOS 11 or later"))
 		return
 	}
+	throwing := webKitConvertsWithJSC()
+	if throwing {
+		body = evalThrowing(body)
+	}
 	withPool(func() {
 		blk := newBlock(func(_ objc.Block, result id, err id) {
 			if err != 0 {
-				cb("", nsError(err))
+				err := nsError(err)
+				if throwing {
+					res, err := evalResult(err)
+					cb(res, err)
+					return
+				}
+				cb("", err)
 				return
 			}
 			cb(goString(result), nil)
@@ -2006,6 +2030,37 @@ func (w *window) CallAsyncFunction(body string, cb func(string, error)) {
 		send(w.web, "callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:",
 			uintptr(nsString(body)), 0, 0, uintptr(send(class("WKContentWorld"), "pageWorld")), uintptr(blk))
 	})
+}
+
+// evalMark brackets the result of a function that CallAsyncFunction runs,
+// which the function throws rather than returns where WebKit turns a
+// returned value into an Objective-C object with JavaScriptCore on the
+// main thread, as it does script messages (webKitConvertsWithJSC): it
+// hands over the message of an exception as a string. It is the
+// process's own, out of reach of the page's scripts, which never see the
+// functions MyGo runs.
+var evalMark = func() string {
+	var b [12]byte
+	rand.Read(b[:])
+	return "mygo-eval-" + hex.EncodeToString(b[:]) + ";"
+}()
+
+// evalThrowing wraps the body of an async function to throw its result,
+// a string, between evalMark's.
+func evalThrowing(body string) string {
+	return "const r=await(async()=>{" + body + "\n})();throw " + strconv.Quote(evalMark) + "+r+" + strconv.Quote(evalMark)
+}
+
+// evalResult returns the result an evalThrowing function threw, which is
+// err, or err when the function failed.
+func evalResult(err error) (string, error) {
+	msg := err.Error()
+	i := strings.Index(msg, evalMark)
+	j := strings.LastIndex(msg, evalMark)
+	if i < 0 || j <= i {
+		return "", err
+	}
+	return msg[i+len(evalMark) : j], nil
 }
 
 func (w *window) SetZoom(f float64) { msgSetFloat(w.web, sel("setPageZoom:"), f) }
@@ -2109,6 +2164,15 @@ func (w *window) SetAudioMuted(v bool) {
 func (w *window) IsAudioMuted() bool {
 	return w.canMute() && uintptr(send(w.web, "_mediaMutedState"))&wkMediaAudioMuted != 0
 }
+
+// SetMemoryTarget does nothing: WKWebView has no memory target for a
+// page, WebKit trims its memory as the system asks.
+func (w *window) SetMemoryTarget(platform.MemoryTarget) {}
+
+// Suspend can't: WKWebView has no API to suspend a page.
+func (w *window) Suspend(cb func(error)) { cb(platform.ErrUnsupported) }
+func (w *window) Resume()                {}
+func (w *window) IsSuspended() bool      { return false }
 
 // captureKeys are the properties of WKWebView that tell the page's
 // capture, by platform.CaptureKind: the camera's and the microphone's
@@ -2595,26 +2659,6 @@ func registerWindowClasses() {
 	})
 
 	registerClipViewClass()
-	classDef("MyGoWebView", "WKWebView", nil, append(append(webViewMethods(), contextMenuMethods()...), []objc.MethodDef{
-		method("mouseDown:", func(self id, cmd objc.SEL, ev id) {
-			if w := theBackend.byWebView[self]; w != nil {
-				if w.host != nil {
-					w.pressed(ev, 0)
-				}
-				// A web view's page drags the window it is in (StartDrag).
-				w.top().pressedLeft(ev)
-			}
-			sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
-		}),
-		// Files dropped on the page: the page gets File objects, the app
-		// their paths.
-		method("performDragOperation:", func(self id, cmd objc.SEL, info id) bool {
-			if w := theBackend.byWebView[self]; w != nil {
-				w.dropped = draggedFiles(info)
-			}
-			return byte(sendSuper(self, "MyGoWebView", cmd, uintptr(info))) != 0
-		}),
-	}...))
 
 	b := func() *Backend { return theBackend }
 	classDef("MyGoWindowDelegate", "NSObject",
@@ -2700,7 +2744,13 @@ func registerWindowClasses() {
 				}
 			}),
 			method("windowDidChangeOcclusionState:", func(self id, _ objc.SEL, n id) {
-				if w := b().windowFor(self); w != nil && w.surface != nil {
+				w := b().windowFor(self)
+				if w != nil && inputRegionShown != nil {
+					// The window was ordered in or out, by Show and Hide,
+					// with its parent, (de)miniaturized or with the app.
+					inputRegionShown(w)
+				}
+				if w != nil && w.surface != nil {
 					if w.popover != 0 {
 						// Its popover's window, from the notification
 						// center (adoptPopoverWindow).
@@ -3064,4 +3114,29 @@ func (w *window) loadFailed(err id, fallback string) {
 		url = fallback
 	}
 	w.h.LoadFailed(url, code, desc)
+}
+
+// registerWebViewClass registers the web view's class, a subclass of
+// WKWebView, as WebKit is opened (openWebKit).
+func registerWebViewClass() {
+	classDef("MyGoWebView", "WKWebView", nil, append(append(webViewMethods(), contextMenuMethods()...), []objc.MethodDef{
+		method("mouseDown:", func(self id, cmd objc.SEL, ev id) {
+			if w := theBackend.byWebView[self]; w != nil {
+				if w.host != nil {
+					w.pressed(ev, 0)
+				}
+				// A web view's page drags the window it is in (StartDrag).
+				w.top().pressedLeft(ev)
+			}
+			sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
+		}),
+		// Files dropped on the page: the page gets File objects, the app
+		// their paths.
+		method("performDragOperation:", func(self id, cmd objc.SEL, info id) bool {
+			if w := theBackend.byWebView[self]; w != nil {
+				w.dropped = draggedFiles(info)
+			}
+			return byte(sendSuper(self, "MyGoWebView", cmd, uintptr(info))) != 0
+		}),
+	}...))
 }

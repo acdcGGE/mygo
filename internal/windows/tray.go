@@ -64,13 +64,14 @@ func copyUTF16(dst []uint16, s string) {
 }
 
 type tray struct {
-	b     *Backend
-	h     platform.TrayHandler
-	id    uint32
-	icon  uintptr
-	tip   string
-	menu  *platform.Menu
-	added bool
+	b      *Backend
+	h      platform.TrayHandler
+	id     uint32
+	icon   uintptr
+	tip    string
+	menu   *platform.Menu
+	added  bool
+	hidden bool
 	// refused is whether the notification area refused the icon's last
 	// add, which the log told.
 	refused bool
@@ -90,6 +91,8 @@ type tray struct {
 	// macOS tints a template image.
 	image    []byte
 	template bool
+	iconDark bool
+	tipSet   bool
 }
 
 func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, error) {
@@ -110,7 +113,7 @@ func (b *Backend) NewTray(_ string, h platform.TrayHandler) (platform.Tray, erro
 // addNewTrays adds the icons made since it last ran.
 func (b *Backend) addNewTrays() {
 	for _, t := range b.trays {
-		if !t.added && !t.temporary {
+		if !t.added && !t.temporary && !t.hidden {
 			t.add()
 		}
 	}
@@ -158,6 +161,9 @@ func (t *tray) update() {
 }
 
 func (t *tray) SetImage(data []byte, template bool) error {
+	if t.icon != 0 && t.template == template && (!template || t.iconDark == t.dark) && bytes.Equal(t.image, data) {
+		return nil
+	}
 	img := data
 	if template && t.dark && whitenTemplate != nil {
 		var err error
@@ -172,7 +178,7 @@ func (t *tray) SetImage(data []byte, template bool) error {
 	if t.icon != 0 {
 		procDestroyIcon.Call(t.icon)
 	}
-	t.icon, t.image, t.template = icon, data, template
+	t.icon, t.image, t.template, t.iconDark = icon, bytes.Clone(data), template, t.dark
 	t.update()
 	return nil
 }
@@ -248,7 +254,11 @@ func trayNumber(id string) uint32 {
 }
 
 func (t *tray) SetToolTip(tip string) {
+	if t.tipSet && tip == t.tip {
+		return
+	}
 	t.tip = tip
+	t.tipSet = true
 	t.update()
 }
 
@@ -257,6 +267,29 @@ func (t *tray) SetMenu(m *platform.Menu) { t.menu = m }
 // SetActivatable does nothing: the notification area reports its clicks
 // itself.
 func (t *tray) SetActivatable(bool) {}
+
+// SetRemovable does nothing: Windows manages notification area visibility
+// in Taskbar Settings rather than through ⌘-drag removal.
+func (t *tray) SetRemovable(bool) {}
+
+func (t *tray) Visible() bool { return !t.hidden }
+
+func (t *tray) SetVisible(visible bool) {
+	if visible == !t.hidden {
+		return
+	}
+	t.hidden = !visible
+	if t.hidden {
+		if t.added {
+			d := t.data(0)
+			procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+			t.added = false
+		}
+	} else if !t.added && !t.temporary {
+		t.add()
+	}
+	t.h.VisibleChanged(visible)
+}
 
 func (t *tray) PopUpMenu(m *platform.Menu) {
 	if m == nil {

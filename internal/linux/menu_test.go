@@ -97,6 +97,7 @@ type trayAppearanceHandler struct{ changed func() }
 func (*trayAppearanceHandler) Clicked()             {}
 func (*trayAppearanceHandler) RightClicked()        {}
 func (h *trayAppearanceHandler) AppearanceChanged() { h.changed() }
+func (*trayAppearanceHandler) VisibleChanged(bool)  {}
 
 // TestMenuHides checks that a window with a hidden title bar keeps its menu
 // bar out of sight, so that the window buttons stay at the top of the

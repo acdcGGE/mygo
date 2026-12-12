@@ -105,6 +105,14 @@ func TestEnterMenuBar(hwnd uintptr) bool {
 	return true
 }
 
+// TestKeyboardInThread reports whether the keyboard is in a window of the
+// main thread, rather than in a page's, of WebView2's process.
+func TestKeyboardInThread() bool {
+	focus, _, _ := procGetFocus.Call()
+	t, _, _ := procGetWindowThreadProcessId.Call(focus, 0)
+	return focus != 0 && uint32(t) == currentThreadID()
+}
+
 // TestInMenuLoop reports whether a window runs a menu loop, of its bar or
 // a popup, which reads the keys typed from then on.
 func TestInMenuLoop(hwnd uintptr) bool {
@@ -338,6 +346,27 @@ var testFailWebViews int
 // TestFailWebViews makes the next n creations of webviews fail, as WebView2
 // reports a failure, when it would have created them; 0 lets them be.
 func TestFailWebViews(n int) { testFailWebViews = n }
+
+// TestPageController reports whether the controller of a window's page is
+// visible, and the page's MemoryUsageTargetLevel (ICoreWebView2_19), -1 on
+// runtimes older than it; ok is false until the web view is made.
+func TestPageController(hwnd uintptr) (visible bool, memoryTarget int, ok bool) {
+	w := theBackend.windows[hwnd]
+	if w == nil || w.controller == 0 || w.webview == 0 {
+		return false, 0, false
+	}
+	var v int32
+	comCall(w.controller, ctlGetIsVisible, uintptr(unsafe.Pointer(&v)))
+	memoryTarget = -1
+	if wv19 := queryInterface(w.webview, &iidICoreWebView2_19); wv19 != 0 {
+		var level int32
+		if !failed(comCall(wv19, wv19GetMemoryUsageTargetLevel, uintptr(unsafe.Pointer(&level)))) {
+			memoryTarget = int(level)
+		}
+		release(wv19)
+	}
+	return v != 0, memoryTarget, true
+}
 
 // TestTopNonClient returns how many pixels at the top of a window are not
 // its client area, and how many a hidden title bar keeps there on this

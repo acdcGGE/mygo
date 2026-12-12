@@ -489,6 +489,94 @@ func TestUnkeep(t *testing.T) {
 	s.EndFrame()
 }
 
+// squareEngine draws every glyph as a square of 20 pixels, of coverage or
+// in color, and counts them.
+type squareEngine struct {
+	stubEngine
+	color bool
+	drawn int
+}
+
+func (e *squareEngine) glyph(*Font, uint32, float32, float32, Shade, bool) bitmap {
+	e.drawn++
+	if e.color {
+		return bitmap{w: 20, h: 20, pix: make([]byte, 4*20*20), color: true}
+	}
+	return bitmap{w: 20, h: 20, pix: make([]byte, 20*20)}
+}
+
+// paintPage paints a frame of glyphs first to first+n-1 of f, again once
+// room is made, as windows paint.
+func paintPage(s *System, f *Font, first, n uint32) {
+	s.BeginFrame()
+	for range 3 {
+		for id := first; id < first+n; id++ {
+			s.Glyph(f, id, 1, 0, 0, false)
+		}
+		if !s.Full() {
+			break
+		}
+		s.MakeRoom()
+	}
+	s.EndFrame()
+}
+
+// A page shown again soon after another filled the atlas, as text scrolled
+// back to, draws its glyphs without rasterizing them again; glyphs no frame
+// drew for keptGlyphFrames go as the atlas makes room.
+func TestMakeRoomKeepsRecentGlyphs(t *testing.T) {
+	s := newSystem()
+	e := &squareEngine{}
+	s.eng = e
+	f := e.font(Style{})
+	page := func(first uint32) { paintPage(s, f, first, 100) } // more than half the first atlas
+	page(0)
+	page(100)
+	drawn := e.drawn
+	page(0)
+	if n := e.drawn - drawn; n != 0 {
+		t.Fatalf("the first page shown again rasterized %d glyphs", n)
+	}
+	for range keptGlyphFrames {
+		page(100)
+	}
+	s.BeginFrame()
+	s.Glyph(f, 100, 1, 0, 0, false)
+	s.leftOut(false, 20, 20)
+	s.MakeRoom()
+	s.EndFrame()
+	for k := range s.glyphs {
+		if k.id < 100 {
+			t.Fatalf("glyph %d, last drawn %d frames ago, is kept", k.id, keptGlyphFrames+1)
+		}
+	}
+	if len(s.glyphs) != 100 {
+		t.Errorf("%d glyphs kept, not the second page's 100", len(s.glyphs))
+	}
+}
+
+// Recent glyphs stay only while the atlas that holds them takes at most
+// keptAtlasBytes: color ones, four bytes a pixel, grow no atlas past 1024
+// pixels a side to stay; the frame's glyphs alone stay then.
+func TestMakeRoomKeepsRecentGlyphsWithinBudget(t *testing.T) {
+	s := newSystem()
+	e := &squareEngine{color: true}
+	s.eng = e
+	f := e.font(Style{})
+	// 1100 squares, 441 pixels each with their gaps: two pages would keep
+	// an atlas of 2048×2048, 16 MB, half full.
+	paintPage(s, f, 0, 1100)
+	paintPage(s, f, 2000, 1100)
+	drawn := e.drawn
+	paintPage(s, f, 0, 1100)
+	if n := e.drawn - drawn; n < 1100 {
+		t.Errorf("the first page shown again rasterized %d glyphs, not all its 1100: two pages' don't fit the budget", n)
+	}
+	if a := s.ColorAtlas; a.W*a.H*a.BPP > keptAtlasBytes {
+		t.Errorf("the color atlas grew to %d×%d to keep recent glyphs", a.W, a.H)
+	}
+}
+
 // What a frame draws many times counts once in the room it needs: an atlas
 // that grew by every use of a glyph took 2048×2048 pixels, 16 MB of memory and
 // as much of the GPU's, for 24 paragraphs that fill 3% of it.
@@ -2190,6 +2278,96 @@ func TestSystemCloseClosesEngineAtOnce(t *testing.T) {
 	defer rec.mu.Unlock()
 	if rec.closes != 1 {
 		t.Fatalf("the engine closed %d times; want once", rec.closes)
+	}
+}
+
+// TestFontCleanupsAllocateNothing finds Fonts unreachable as the
+// runtime's cleanup goroutines do (deadFonts.add), with the engine open
+// and once it closed through CloseEngine: noting their native fonts
+// allocates nothing, in the room own made for them, as these goroutines
+// may run while a Tester counts a frame's allocations, which
+// testing.AllocsPerRun counts for the whole process.
+func TestFontCleanupsAllocateNothing(t *testing.T) {
+	var n nativeFonts
+	fonts := make([]*Font, 200)
+	for i := range fonts {
+		fonts[i] = &Font{native: uintptr(i + 1)}
+		n.own(fonts[i])
+	}
+	d := n.dead
+	// 50 Fonts at a time, which AllocsPerRun finds twice: any allocation
+	// counts.
+	var found uintptr
+	add := func() {
+		for range 50 {
+			found++
+			d.add(found)
+		}
+	}
+	if a := testing.AllocsPerRun(1, add); a != 0 {
+		t.Errorf("%v allocations for 50 Fonts found unreachable", a)
+	}
+	n.releaseLater()
+	n.closeFonts(func(uintptr) {})
+	if a := testing.AllocsPerRun(1, add); a != 0 {
+		t.Errorf("%v allocations for 50 Fonts found unreachable once the engine closed", a)
+	}
+	// What add noted was none of the Fonts': they go now, for real.
+	d.mu.Lock()
+	d.live += int(found)
+	d.native = d.native[:0]
+	d.mu.Unlock()
+	fonts = nil
+	wait.Until(t, "the Fonts found unreachable", func() bool {
+		runtime.GC()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.live == 0
+	})
+	releaseClosedFonts()
+}
+
+// TestClosedEngineFontsWaitForTheNextSystem closes the engine of a
+// System New made through CloseEngine, as package ui does with the text
+// systems of ended Testers it doesn't keep, while a layout keeps one of
+// its Fonts: the native font isn't released on the cleanup goroutine that
+// finds the Font unreachable (a call into the system allocates), but as
+// the next System is made.
+func TestClosedEngineFontsWaitForTheNextSystem(t *testing.T) {
+	rec := &closeRecord{released: map[uintptr]bool{}}
+	var d *deadFonts
+	var native uintptr
+	var kept *Layout
+	func() {
+		s, e := New(), &closingEngine{rec: rec}
+		s.start(e)
+		kept = s.Layout(Params{Text: "Kept", Style: Style{Size: 13}})
+		native = kept.Lines[0].Glyphs[0].Font.native
+		d = e.dead
+		s.CloseEngine()
+	}()
+	if closed, released := rec.read(); !closed || released[native] {
+		t.Fatalf("closed %v, the kept layout's font released %v", closed, released[native])
+	}
+	runtime.KeepAlive(kept)
+	kept = nil
+	wait.Until(t, "the kept layout's Font found unreachable", func() bool {
+		runtime.GC()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.live == 0
+	})
+	if _, released := rec.read(); released[native] {
+		t.Fatal("the font was released on the cleanup goroutine that found it unreachable")
+	}
+	New()
+	if _, released := rec.read(); !released[native] {
+		t.Fatal("the next System made didn't release the font")
+	}
+	closedFonts.mu.Lock()
+	defer closedFonts.mu.Unlock()
+	if slices.Contains(closedFonts.engines, d) {
+		t.Fatal("the closed engine's fonts are still waited for, all released")
 	}
 }
 

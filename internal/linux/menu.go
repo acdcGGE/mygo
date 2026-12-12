@@ -594,15 +594,22 @@ type tray struct {
 	// the icon shows, and template whether it is black and transparent,
 	// which the icon shows white while the desktop prefers dark, as macOS
 	// tints a template image.
-	dark     bool
-	image    []byte
-	template bool
+	dark         bool
+	image        []byte
+	template     bool
+	imageDark    bool
+	imageApplied bool
+	// hidden is SetVisible(false): the indicator is Passive, which panels
+	// hide.
+	hidden bool
 	// title, tip and spec are the title, tooltip and menu the app set
 	// last, and pending tells that some waited for the watcher
 	// (trayhost.go).
-	title, tip string
-	spec       *platform.Menu
-	pending    bool
+	title, tip   string
+	titleApplied bool
+	tipApplied   bool
+	spec         *platform.Menu
+	pending      bool
 }
 
 func (b *Backend) NewTray(id string, h platform.TrayHandler) (platform.Tray, error) {
@@ -659,7 +666,10 @@ func (b *Backend) trayName(id, program string, n int) string {
 
 func (t *tray) SetImage(data []byte, template bool) error {
 	if t.held() {
-		t.image, t.template = data, template
+		t.image, t.template, t.imageApplied = bytes.Clone(data), template, false
+		return nil
+	}
+	if t.imageApplied && t.template == template && (!template || t.imageDark == t.dark) && bytes.Equal(t.image, data) {
 		return nil
 	}
 	img := data
@@ -686,7 +696,7 @@ func (t *tray) SetImage(data []byte, template bool) error {
 		return err
 	}
 	appIndicatorSetIconFull(t.ind, cs(file), cs(""))
-	t.image, t.template = data, template
+	t.image, t.template, t.imageDark, t.imageApplied = bytes.Clone(data), template, t.dark, true
 	return nil
 }
 
@@ -756,11 +766,35 @@ func whiten(data []byte) ([]byte, error) {
 // (NewTray), and panels place indicators themselves.
 func (t *tray) SetID(string) {}
 
-func (t *tray) SetTitle(title string) {
-	t.title = title
-	if !t.held() {
-		appIndicatorSetLabel(t.ind, cs(title), cs(title))
+// SetRemovable does nothing: panels keep their own settings of which
+// icons show.
+func (t *tray) SetRemovable(bool) {}
+
+func (t *tray) Visible() bool { return t.ind != 0 && !t.hidden }
+
+// SetVisible shows or hides the icon, through the indicator's status.
+func (t *tray) SetVisible(visible bool) {
+	if t.ind == 0 || visible == !t.hidden {
+		return
 	}
+	t.hidden = !visible
+	if visible {
+		appIndicatorSetStatus(t.ind, 1) // ACTIVE
+	} else {
+		appIndicatorSetStatus(t.ind, 0) // PASSIVE
+	}
+}
+
+func (t *tray) SetTitle(title string) {
+	if t.held() {
+		t.title, t.titleApplied = title, false
+		return
+	}
+	if t.titleApplied && t.title == title {
+		return
+	}
+	t.title, t.titleApplied = title, true
+	appIndicatorSetLabel(t.ind, cs(title), cs(title))
 }
 
 // SetTitleMonospaced does nothing: a panel draws the label in the font
@@ -773,9 +807,14 @@ func (t *tray) SetTitleMonospaced(bool) {}
 // text it read when the icon appeared. Setting the tooltip as well announces
 // NewToolTip, so both stay in step.
 func (t *tray) SetToolTip(tip string) {
-	if t.tip = tip; t.held() {
+	if t.held() {
+		t.tip, t.tipApplied = tip, false
 		return
 	}
+	if t.tipApplied && t.tip == tip {
+		return
+	}
+	t.tip, t.tipApplied = tip, true
 	if appIndicatorSetTitle != nil {
 		appIndicatorSetTitle(t.ind, cs(tip))
 	}

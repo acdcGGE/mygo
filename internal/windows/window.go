@@ -900,6 +900,14 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		// and a letter (lp the letter) open the menu of the letter; Alt and
 		// Space open the window menu. WebView2 passes no Alt+letter on: the
 		// letters come from native UI only.
+		if wp&0xFFF0 == scKeyMenu && lp == 0 && w.hmenu == 0 {
+			// Without a bar to take the keyboard to, DefWindowProc would
+			// take it to the window menu, unseen: its loop eats the
+			// wheel and the keys until a click, Escape or Space, as after
+			// Alt held for Alt+wheel (#743 of MyDouyin). SDL and GLFW keep
+			// it out the same way. Alt and Space still open the menu.
+			return 0, true
+		}
 		if wp&0xFFF0 == scKeyMenu && lp != ' ' && w.hmenu != 0 {
 			if w.barless() {
 				w.popupMenuBar(lp)

@@ -174,6 +174,9 @@ type window struct {
 	nextCall     int
 
 	active bool
+	// focusTold is the focus the app was last told of (syncFocus): the
+	// window active and not minimized.
+	focusTold bool
 	// atePageUp is the mouse button release of an activation press
 	// WM_MOUSEACTIVATE ate on a WebView2 page window, held until the
 	// release arrives so it does not land in the page as an orphan mouseup.
@@ -777,11 +780,7 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		if w.caption != nil {
 			w.caption.activate(w.active || w.keepsActive())
 		}
-		if !w.active {
-			w.h.Blurred()
-		} else {
-			w.h.Focused()
-		}
+		w.syncFocus()
 		return 0, false
 	case wmCaptureChanged:
 		if w.atePageUp != 0 && lp != w.hwnd {
@@ -968,6 +967,7 @@ func (w *window) sized(kind uintptr) {
 		}
 		w.state = sizeRestored
 	}
+	w.syncFocus()
 	// Nothing of a minimized window shows (Surface.Occluded).
 	if s := w.surface; s != nil && (was == sizeMinimized) != (w.state == sizeMinimized) {
 		ev := platform.SurfaceEvent{Kind: platform.SurfaceShown}
@@ -977,6 +977,25 @@ func (w *window) sized(kind uintptr) {
 		s.send(ev)
 	}
 	w.h.Resized()
+}
+
+// syncFocus tells the app the window gained or lost the focus, which it
+// has while active and not minimized. Windows can leave a window it
+// minimizes active, the foreground window, when no other window takes the
+// activation, and sends no WM_ACTIVATE then (#744 of MyDouyin): the user
+// left it all the same, as macOS has a miniaturized window resign key. It
+// gets the focus back as it is restored, active again or still.
+func (w *window) syncFocus() {
+	focused := w.active && w.state != sizeMinimized
+	if focused == w.focusTold {
+		return
+	}
+	w.focusTold = focused
+	if focused {
+		w.h.Focused()
+	} else {
+		w.h.Blurred()
+	}
 }
 
 // maximizeInWorkArea keeps a maximized window in the work area of its
@@ -1483,7 +1502,7 @@ func (w *window) IsFocused() bool {
 		return w.focused
 	}
 	fg, _, _ := procGetForegroundWindow.Call()
-	return fg == w.hwnd
+	return fg == w.hwnd && !w.IsMinimized() // see syncFocus
 }
 
 // CornerRadius is the 8 DIPs Windows 11 rounds a window's corners with: a

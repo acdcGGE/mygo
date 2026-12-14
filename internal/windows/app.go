@@ -614,10 +614,12 @@ func (a appController) SetBadge(label string) {
 
 func (a appController) Badge() string { return a.b.badge }
 
-// IsActive reports whether the window in front is one of the app's.
+// IsActive reports whether the window in front is one of the app's, and
+// not minimized: Windows can leave a minimized window in front (syncFocus).
 func (a appController) IsActive() bool {
 	fg, _, _ := procGetForegroundWindow.Call()
-	return a.b.windows[fg] != nil
+	w := a.b.windows[fg]
+	return w != nil && !w.IsMinimized()
 }
 
 const (

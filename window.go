@@ -1178,6 +1178,19 @@ func (w *Window) SetFullScreen(v bool) {
 	w.do(func(n platform.Window) { n.SetFullScreen(v) })
 }
 
+// SetFullScreenMaximized has full screen keep the window maximized, from
+// the next time it enters, on Windows: it still covers the whole monitor,
+// without its frame, but Windows and other apps tell it maximized
+// (IsZoomed), its invisible borders past the monitor's edges. Tools at the
+// top of the screen that step aside for full-screen apps, such as islands
+// and status bars, then still show there when the pointer reaches the
+// edge, as over maximized windows. IsMaximized, the window's events and its
+// placement once out of full screen stay as without it. Other platforms
+// ignore it.
+func (w *Window) SetFullScreenMaximized(v bool) {
+	w.do(func(n platform.Window) { n.SetFullScreenMaximized(v) })
+}
+
 // ToggleFullScreen enters full screen or leaves it.
 func (w *Window) ToggleFullScreen() {
 	w.do(func(n platform.Window) { n.SetFullScreen(!n.IsFullScreen()) })

@@ -202,6 +202,9 @@ func (w *window) SetFullScreen(v bool) {
 
 func (w *window) IsFullScreen() bool { return w.full }
 
+// SetFullScreenMaximized does nothing: the browser has full screen its way.
+func (w *window) SetFullScreenMaximized(bool) {}
+
 func (w *window) SetBackgroundColor(c platform.Color) {
 	w.el.Get("style").Set("background", "rgba("+itoa(int(c.R))+","+itoa(int(c.G))+","+itoa(int(c.B))+","+ftoa(float64(c.A)/255)+")")
 }

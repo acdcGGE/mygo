@@ -842,6 +842,9 @@ func (w *window) SetFullScreen(v bool) {
 
 func (w *window) IsFullScreen() bool { return w.state&stateFullscreen != 0 }
 
+// SetFullScreenMaximized does nothing: the compositor has full screen its way.
+func (w *window) SetFullScreenMaximized(bool) {}
+
 func (w *window) SetProgressBar(state string, value float64) {
 	l := &w.b.launcher
 	l.showing = state != ""

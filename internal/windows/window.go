@@ -1659,7 +1659,10 @@ func (w *window) setFullScreen(v bool, byApp bool) {
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(m.Left), uintptr(m.Top), uintptr(m.Right-m.Left), uintptr(m.Bottom-m.Top), swpNoZOrder|swpFrameChanged)
 	} else {
 		w.fullScreen, w.fullZoomed = false, false
-		setWindowLong(w.hwnd, gwlStyle, w.saved.style)
+		// Let SetWindowPlacement do the maximizing. With WS_MAXIMIZE
+		// already set, Windows can keep the borderless monitor bounds
+		// instead of computing the maximized frame for the work area.
+		setWindowLong(w.hwnd, gwlStyle, w.saved.style&^wsMaximize)
 		setWindowLong(w.hwnd, gwlExStyle, w.saved.exStyle)
 		w.attachMenu()
 		procSetWindowPlacement.Call(w.hwnd, uintptr(unsafe.Pointer(&w.saved.placement)))

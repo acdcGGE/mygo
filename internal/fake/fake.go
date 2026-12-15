@@ -850,15 +850,16 @@ func (w *Window) CornerRadius() float64 {
 // SetCornerRadius makes CornerRadius r, as a system that rounds the window.
 func (w *Window) SetCornerRadius(r float64) { w.mu.Lock(); w.radius = r; w.mu.Unlock() }
 
-func (w *Window) Minimize()            { w.mu.Lock(); w.minimized = true; w.mu.Unlock(); w.H.Minimized() }
-func (w *Window) IsMinimized() bool    { w.mu.Lock(); defer w.mu.Unlock(); return w.minimized }
-func (w *Window) Maximize()            { w.mu.Lock(); w.maximized = true; w.mu.Unlock(); w.H.Maximized() }
-func (w *Window) Unmaximize()          { w.mu.Lock(); w.maximized = false; w.mu.Unlock(); w.H.Unmaximized() }
-func (w *Window) IsMaximized() bool    { w.mu.Lock(); defer w.mu.Unlock(); return w.maximized }
-func (w *Window) Restore()             { w.mu.Lock(); w.minimized = false; w.mu.Unlock(); w.H.Restored() }
-func (w *Window) SetFullScreen(v bool) { w.mu.Lock(); w.full = v; w.mu.Unlock() }
-func (w *Window) IsFullScreen() bool   { w.mu.Lock(); defer w.mu.Unlock(); return w.full }
-func (w *Window) Center()              { w.mu.Lock(); w.centers++; w.mu.Unlock() }
+func (w *Window) Minimize()                   { w.mu.Lock(); w.minimized = true; w.mu.Unlock(); w.H.Minimized() }
+func (w *Window) IsMinimized() bool           { w.mu.Lock(); defer w.mu.Unlock(); return w.minimized }
+func (w *Window) Maximize()                   { w.mu.Lock(); w.maximized = true; w.mu.Unlock(); w.H.Maximized() }
+func (w *Window) Unmaximize()                 { w.mu.Lock(); w.maximized = false; w.mu.Unlock(); w.H.Unmaximized() }
+func (w *Window) IsMaximized() bool           { w.mu.Lock(); defer w.mu.Unlock(); return w.maximized }
+func (w *Window) Restore()                    { w.mu.Lock(); w.minimized = false; w.mu.Unlock(); w.H.Restored() }
+func (w *Window) SetFullScreen(v bool)        { w.mu.Lock(); w.full = v; w.mu.Unlock() }
+func (w *Window) IsFullScreen() bool          { w.mu.Lock(); defer w.mu.Unlock(); return w.full }
+func (w *Window) SetFullScreenMaximized(bool) {}
+func (w *Window) Center()                     { w.mu.Lock(); w.centers++; w.mu.Unlock() }
 
 // Centers returns how many times Center was called.
 func (w *Window) Centers() int                    { w.mu.Lock(); defer w.mu.Unlock(); return w.centers }

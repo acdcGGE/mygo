@@ -205,6 +205,7 @@ func (w *window) Unmaximize()                                {}
 func (w *window) IsMaximized() bool                          { return true }
 func (w *window) Restore()                                   {}
 func (w *window) SetFullScreen(bool)                         {}
+func (w *window) SetFullScreenMaximized(bool)                {}
 func (w *window) IsFullScreen() bool                         { return true }
 func (w *window) Center()                                    {}
 func (w *window) SetOpacity(float64)                         {}

@@ -710,6 +710,9 @@ type Window interface {
 	Restore()
 	SetFullScreen(v bool)
 	IsFullScreen() bool
+	// SetFullScreenMaximized has full screen keep the window maximized
+	// (Windows): see Window.SetFullScreenMaximized.
+	SetFullScreenMaximized(v bool)
 	Center()
 	SetBackgroundColor(c Color)
 	SetOpacity(v float64)

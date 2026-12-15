@@ -75,6 +75,8 @@ type window struct {
 	noRedirect             bool        // no redirection bitmap, for a material behind the page
 	fullScreen             bool
 	fullByApp              bool     // the app asked for the full screen; the page's own does not end it
+	fullMaximized          bool     // SetFullScreenMaximized
+	fullZoomed             bool     // in full screen kept maximized, as fullMaximized had it enter
 	pageFull               bool     // the page has an element full screen (webview.go)
 	reframing              bool     // SetFullScreen is changing the frame
 	showMaximized          bool     // on the first show (WindowOptions.Maximized)
@@ -174,6 +176,9 @@ type window struct {
 	nextCall     int
 
 	active bool
+	// focusTold is the focus the app was last told of (syncFocus): the
+	// window active and not minimized.
+	focusTold bool
 	// atePageUp is the mouse button release of an activation press
 	// WM_MOUSEACTIVATE ate on a WebView2 page window, held until the
 	// release arrives so it does not land in the page as an orphan mouseup.
@@ -777,11 +782,7 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		if w.caption != nil {
 			w.caption.activate(w.active || w.keepsActive())
 		}
-		if !w.active {
-			w.h.Blurred()
-		} else {
-			w.h.Focused()
-		}
+		w.syncFocus()
 		return 0, false
 	case wmCaptureChanged:
 		if w.atePageUp != 0 && lp != w.hwnd {
@@ -833,6 +834,14 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		}
 		return 0, true
 	case wmNCCalcSize:
+		if w.fullZoomed && wp != 0 {
+			// The page covers the monitor, the borders past its edges.
+			params := (*ncCalcSizeParams)(native(lp))
+			if mon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&params.Rgrc[0])), monitorDefaultToNull); mon != 0 {
+				params.Rgrc[0] = monitorInfo(mon).Monitor
+			}
+			return 0, true
+		}
 		if w.captionless() && wp != 0 && !w.fullScreen {
 			return w.frameCalcSize(wp, lp), true
 		}
@@ -901,6 +910,14 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		// and a letter (lp the letter) open the menu of the letter; Alt and
 		// Space open the window menu. WebView2 passes no Alt+letter on: the
 		// letters come from native UI only.
+		if wp&0xFFF0 == scKeyMenu && lp == 0 && w.hmenu == 0 {
+			// Without a bar to take the keyboard to, DefWindowProc would
+			// take it to the window menu, unseen: its loop eats the
+			// wheel and the keys until a click, Escape or Space, as after
+			// Alt held for Alt+wheel (#743 of MyDouyin). SDL and GLFW keep
+			// it out the same way. Alt and Space still open the menu.
+			return 0, true
+		}
 		if wp&0xFFF0 == scKeyMenu && lp != ' ' && w.hmenu != 0 {
 			if w.barless() {
 				w.popupMenuBar(lp)
@@ -917,6 +934,9 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 // sized lays the window out after it changed size or state (a WM_SIZE kind),
 // and tells the app.
 func (w *window) sized(kind uintptr) {
+	if kind == sizeMaximized && w.fullZoomed && !w.zoomed() {
+		kind = sizeRestored // zoomed for full screen alone (fullZoomed)
+	}
 	w.resizeWebView()
 	if w.surface != nil {
 		// What the window grew by shows the content's background, not
@@ -968,6 +988,7 @@ func (w *window) sized(kind uintptr) {
 		}
 		w.state = sizeRestored
 	}
+	w.syncFocus()
 	// Nothing of a minimized window shows (Surface.Occluded).
 	if s := w.surface; s != nil && (was == sizeMinimized) != (w.state == sizeMinimized) {
 		ev := platform.SurfaceEvent{Kind: platform.SurfaceShown}
@@ -977,6 +998,25 @@ func (w *window) sized(kind uintptr) {
 		s.send(ev)
 	}
 	w.h.Resized()
+}
+
+// syncFocus tells the app the window gained or lost the focus, which it
+// has while active and not minimized. Windows can leave a window it
+// minimizes active, the foreground window, when no other window takes the
+// activation, and sends no WM_ACTIVATE then (#744 of MyDouyin): the user
+// left it all the same, as macOS has a miniaturized window resign key. It
+// gets the focus back as it is restored, active again or still.
+func (w *window) syncFocus() {
+	focused := w.active && w.state != sizeMinimized
+	if focused == w.focusTold {
+		return
+	}
+	w.focusTold = focused
+	if focused {
+		w.h.Focused()
+	} else {
+		w.h.Blurred()
+	}
 }
 
 // maximizeInWorkArea keeps a maximized window in the work area of its
@@ -1483,7 +1523,7 @@ func (w *window) IsFocused() bool {
 		return w.focused
 	}
 	fg, _, _ := procGetForegroundWindow.Call()
-	return fg == w.hwnd
+	return fg == w.hwnd && !w.IsMinimized() // see syncFocus
 }
 
 // CornerRadius is the 8 DIPs Windows 11 rounds a window's corners with: a
@@ -1529,6 +1569,15 @@ func (w *window) IsMaximized() bool {
 	if w.showMaximized {
 		return true
 	}
+	return w.zoomed()
+}
+
+// zoomed reports whether the window is maximized: as it was before full
+// screen, while full screen keeps it zoomed (fullZoomed).
+func (w *window) zoomed() bool {
+	if w.fullZoomed {
+		return w.saved.style&wsMaximize != 0
+	}
 	r, _, _ := procIsZoomed.Call(w.hwnd)
 	return r != 0
 }
@@ -1546,6 +1595,32 @@ func (w *window) Restore() {
 // back. Each step sizes the window again: it is laid out once, at the end.
 // The page's own full screen, if it has one, follows the window out.
 func (w *window) SetFullScreen(v bool) { w.setFullScreen(v, true) }
+
+// SetFullScreenMaximized has full screen keep the window maximized from
+// the next time it enters: see fullScreenRect.
+func (w *window) SetFullScreenMaximized(v bool) { w.fullMaximized = v }
+
+// fullScreenRect returns the style and the rectangle of the window in full
+// screen on the monitor m, from its style before. Full screen takes the
+// caption and the borders away, the window as large as the monitor. Kept
+// maximized (fullZoomed), it keeps its borders, which Windows 10 and later
+// draw invisible, past the monitor's edges as a maximized window's, and
+// WS_MAXIMIZE: tools at the screen's top edge that step aside for
+// full-screen apps tell a maximized window by IsZoomed and a rectangle
+// larger than the monitor, and still show over it (#757 of MyDouyin).
+// Without a maximize box, Windows maximizes it over the whole monitor
+// again, not the work area, should the displays change. WM_NCCALCSIZE
+// keeps its client area the monitor.
+func fullScreenRect(style, ex uintptr, m rect, zoomed bool, dpi int) (uintptr, rect) {
+	if !zoomed {
+		return style &^ (wsCaption | wsThickFrame), m
+	}
+	style = style&^(wsCaption|wsMaximizeBox) | wsMaximize
+	if has(procAdjustWindowRectExForDpi) {
+		procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&m)), style&^wsMaximize, 0, ex, uintptr(dpi))
+	}
+	return style, m
+}
 
 // setFullScreen is SetFullScreen with byApp telling who asked: a window
 // the app made full screen stays so when the page comes out of its own
@@ -1577,14 +1652,13 @@ func (w *window) setFullScreen(v bool, byApp bool) {
 		w.saved.exStyle = windowLong(w.hwnd, gwlExStyle)
 		w.saved.placement.Length = uint32(unsafe.Sizeof(w.saved.placement))
 		procGetWindowPlacement.Call(w.hwnd, uintptr(unsafe.Pointer(&w.saved.placement)))
-		w.fullScreen = true
-		style := w.saved.style &^ (wsCaption | wsThickFrame)
+		w.fullScreen, w.fullZoomed = true, w.fullMaximized
+		style, m := fullScreenRect(w.saved.style, w.saved.exStyle, monitorInfo(w.monitor()).Monitor, w.fullZoomed, dpiOf(w.hwnd))
 		setWindowLong(w.hwnd, gwlStyle, style)
 		w.attachMenu() // no menu bar in full screen
-		m := monitorInfo(w.monitor()).Monitor
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(m.Left), uintptr(m.Top), uintptr(m.Right-m.Left), uintptr(m.Bottom-m.Top), swpNoZOrder|swpFrameChanged)
 	} else {
-		w.fullScreen = false
+		w.fullScreen, w.fullZoomed = false, false
 		setWindowLong(w.hwnd, gwlStyle, w.saved.style)
 		setWindowLong(w.hwnd, gwlExStyle, w.saved.exStyle)
 		w.attachMenu()
@@ -1596,7 +1670,7 @@ func (w *window) setFullScreen(v bool, byApp bool) {
 	kind := uintptr(sizeRestored)
 	if w.IsMinimized() {
 		kind = sizeMinimized
-	} else if zoomed, _, _ := procIsZoomed.Call(w.hwnd); zoomed != 0 {
+	} else if w.zoomed() {
 		kind = sizeMaximized
 	}
 	w.sized(kind)

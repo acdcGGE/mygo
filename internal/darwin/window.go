@@ -1532,7 +1532,11 @@ func (w *window) SetFullScreen(v bool) {
 }
 
 func (w *window) IsFullScreen() bool { return w.hasStyle(styleFullScreen) }
-func (w *window) Center()            { send(w.win, "center") }
+
+// SetFullScreenMaximized does nothing: full screen is a Space of its own.
+func (w *window) SetFullScreenMaximized(bool) {}
+
+func (w *window) Center() { send(w.win, "center") }
 
 func (w *window) SetBackgroundColor(c platform.Color) {
 	withPool(func() {

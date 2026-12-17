@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 	"unsafe"
@@ -45,13 +46,47 @@ type stateHandler struct {
 	got []string
 }
 
-func (h *stateHandler) Maximized()   { h.got = append(h.got, "maximize") }
-func (h *stateHandler) Unmaximized() { h.got = append(h.got, "unmaximize") }
-func (h *stateHandler) Minimized()   {}
-func (h *stateHandler) Restored()    {}
-func (h *stateHandler) Resized()     {}
-func (h *stateHandler) Focused()     {}
-func (h *stateHandler) Blurred()     {}
+func (h *stateHandler) Maximized()         { h.got = append(h.got, "maximize") }
+func (h *stateHandler) Unmaximized()       { h.got = append(h.got, "unmaximize") }
+func (h *stateHandler) Minimized()         {}
+func (h *stateHandler) Restored()          {}
+func (h *stateHandler) Resized()           {}
+func (h *stateHandler) Focused()           {}
+func (h *stateHandler) Blurred()           {}
+func (h *stateHandler) EnteredFullScreen() {}
+func (h *stateHandler) LeftFullScreen()    {}
+
+func TestFullScreenRestoresMaximizedFrame(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0, wsOverlappedWindow, 50, 50, 640, 480, 0, 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(hwnd)
+	w := &window{hwnd: hwnd, b: &Backend{windows: map[uintptr]*window{}}, h: &stateHandler{}, opts: &platform.WindowOptions{}}
+	bounds := func() (r rect) {
+		if ok, _, err := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+			t.Fatal(err)
+		}
+		return r
+	}
+	normal := bounds()
+	procShowWindow.Call(hwnd, swShowMaximized)
+	maximized := bounds()
+	for _, keep := range []bool{false, true} {
+		w.SetFullScreenMaximized(keep)
+		w.SetFullScreen(true)
+		w.SetFullScreen(false)
+		if got := bounds(); !w.IsMaximized() || got != maximized {
+			t.Fatalf("keep=%v: got %+v, want maximized %+v", keep, got, maximized)
+		}
+	}
+	w.Unmaximize()
+	if got := bounds(); got != normal {
+		t.Fatalf("restored %+v, want %+v", got, normal)
+	}
+}
 
 // TestFullScreenZoomedKeepsState sizes a window that full screen keeps
 // zoomed: its client area is the monitor its rectangle is on, and the app

@@ -1508,6 +1508,20 @@ func (w *Window) SetWindowButtonsAutoHide(on bool) {
 	})
 }
 
+// SetTitleBarHeight changes WindowOptions.TitleBarHeight once the window is
+// open: the minimize, maximize and close buttons of a hidden title bar take
+// the new height, and Context.TitleBar reports it, as a page's own bar
+// changes height (a strip of tabs over a taller toolbar). It works on
+// Windows and Linux, where mygo puts the buttons over the page; on macOS,
+// whose traffic lights keep their size, it does nothing.
+func (w *Window) SetTitleBarHeight(h int) {
+	w.do(func(n platform.Window) {
+		if n, ok := n.(platform.TitleBarHeightWindow); ok {
+			n.SetTitleBarHeight(max(h, 0))
+		}
+	})
+}
+
 // SetActiveAppearance keeps the window drawn as active, the key window of
 // the app in front, while it is not (macOS): its controls and material keep
 // their active look, as the clear Liquid Glass (VibrancyGlassClear) stays

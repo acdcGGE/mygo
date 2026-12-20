@@ -96,6 +96,25 @@ func (w *window) layoutControls() {
 	w.measureControls()
 }
 
+// SetTitleBarHeight builds the bars again at the new height, which
+// newControlsBar sizes them to.
+func (w *window) SetTitleBarHeight(h int) {
+	if h == w.opts.TitleBarHeight {
+		return
+	}
+	w.opts.TitleBarHeight = h
+	if w.controls == nil {
+		return
+	}
+	for side, bar := range w.controls.bars {
+		if bar != 0 {
+			gtkWidgetDestroy(bar)
+			w.controls.bars[side] = 0
+		}
+	}
+	w.layoutControls()
+}
+
 func (w *window) newControlsBar(side int) ptr {
 	bar := gtkHeaderBarNew()
 	gtkHeaderBarSetShowCloseButton(bar, true) // the window buttons

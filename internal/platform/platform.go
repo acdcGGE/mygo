@@ -194,6 +194,13 @@ type WindowButtonsAutoHideWindow interface {
 	SetWindowButtonsAutoHide(on bool)
 }
 
+// TitleBarHeightWindow is a window whose backend sizes the window controls
+// of its hidden title bar (Linux, Windows): SetTitleBarHeight changes
+// Options.TitleBarHeight once it is open, and tells the core the new room.
+type TitleBarHeightWindow interface {
+	SetTitleBarHeight(h int)
+}
+
 // ThumbButton is a button of a thumbnail toolbar (ThumbBarWindow): the core
 // resolves the buttons of the public SetThumbBar into these, in the order
 // the shell reports a click by (the button's index). Icon is always the

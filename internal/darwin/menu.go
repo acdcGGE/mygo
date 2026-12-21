@@ -1713,6 +1713,43 @@ func (t *tray) Visible() bool {
 	return sendBool(t.item, "isVisible")
 }
 
+const nsWindowOcclusionStateVisible uintptr = 1 << 1
+
+func trayStatusOccluded(visible, hasWindow bool, frameWidth float64, hasScreen bool, occlusionState uintptr) bool {
+	if !visible {
+		return true
+	}
+	if !hasWindow || frameWidth <= 0 {
+		return false
+	}
+	if !hasScreen {
+		return true
+	}
+	return occlusionState&nsWindowOcclusionStateVisible == 0
+}
+
+// Occluded reports whether AppKit/WindowServer currently hides the status item
+// from screen (for example disabled in macOS Menu Bar settings, or clipped
+// behind a MacBook notch / crowded menu bar). Returns false before AppKit
+// gives a newly created status item a non-empty window frame.
+func (t *tray) Occluded() bool {
+	if t.item == 0 {
+		return false
+	}
+	visible := t.Visible()
+	if !visible {
+		return true
+	}
+	win := send(t.button, "window")
+	if win == 0 {
+		return false
+	}
+	width := msgRect(win, sel("frame")).Size.Width
+	hasScreen := send(win, "screen") != 0
+	occ := uintptr(send(win, "occlusionState"))
+	return trayStatusOccluded(visible, true, width, hasScreen, occ)
+}
+
 func (t *tray) SetVisible(visible bool) {
 	if t.item == 0 {
 		return

@@ -272,7 +272,8 @@ func (t *tray) SetActivatable(bool) {}
 // in Taskbar Settings rather than through ⌘-drag removal.
 func (t *tray) SetRemovable(bool) {}
 
-func (t *tray) Visible() bool { return !t.hidden }
+func (t *tray) Visible() bool  { return !t.hidden }
+func (t *tray) Occluded() bool { return false }
 
 func (t *tray) SetVisible(visible bool) {
 	if visible == !t.hidden {

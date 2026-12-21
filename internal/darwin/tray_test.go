@@ -152,3 +152,27 @@ func TestTraySettersSkipSameValues(t *testing.T) {
 		t.Fatalf("toolTip = %q", got)
 	}
 }
+
+func TestTrayStatusOccluded(t *testing.T) {
+	cases := []struct {
+		name      string
+		visible   bool
+		hasWindow bool
+		width     float64
+		hasScreen bool
+		occ       uintptr
+		want      bool
+	}{
+		{"hidden by system", false, true, 28, true, nsWindowOcclusionStateVisible, true},
+		{"no window yet", true, false, 0, false, 0, false},
+		{"zero width before layout", true, true, 0, false, 0, false},
+		{"laid out without screen", true, true, 28, false, nsWindowOcclusionStateVisible, true},
+		{"occluded behind notch", true, true, 28, true, 0, true},
+		{"visible on screen", true, true, 28, true, nsWindowOcclusionStateVisible, false},
+	}
+	for _, tc := range cases {
+		if got := trayStatusOccluded(tc.visible, tc.hasWindow, tc.width, tc.hasScreen, tc.occ); got != tc.want {
+			t.Errorf("%s: trayStatusOccluded = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

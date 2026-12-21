@@ -1687,6 +1687,10 @@ type Tray interface {
 	SetRemovable(on bool)
 	// Visible reports whether the icon is currently shown.
 	Visible() bool
+	// Occluded reports whether the system currently hides the icon from screen
+	// (e.g. clipped behind a MacBook notch or crowded menu bar, or suppressed
+	// by macOS Menu Bar settings).
+	Occluded() bool
 	// SetVisible shows or hides the icon.
 	SetVisible(visible bool)
 	// Dark reports whether the bar the icon shows on is dark.

@@ -1632,6 +1632,7 @@ type tray struct {
 	activatable     bool
 	removable       bool
 	visible         bool
+	occluded        bool
 	popUps          int
 	destroyed       bool
 }
@@ -1657,6 +1658,14 @@ func (t *tray) Visible() bool {
 	t.b.mu.Lock()
 	defer t.b.mu.Unlock()
 	return t.visible && !t.destroyed
+}
+func (t *tray) Occluded() bool {
+	t.b.mu.Lock()
+	defer t.b.mu.Unlock()
+	if t.destroyed {
+		return false
+	}
+	return !t.visible || t.occluded
 }
 func (t *tray) SetVisible(visible bool) {
 	t.b.mu.Lock()
@@ -1767,6 +1776,16 @@ func (b *Backend) SetTrayVisible(i int, visible bool) {
 	if t != nil {
 		t.SetVisible(visible)
 	}
+}
+
+// SetTrayOccluded simulates the system hiding or revealing the i-th tray
+// icon behind a notch or crowded menu bar without changing Visible().
+func (b *Backend) SetTrayOccluded(i int, occluded bool) {
+	b.mu.Lock()
+	if i >= 0 && i < len(b.trayOrder) {
+		b.trayOrder[i].occluded = occluded
+	}
+	b.mu.Unlock()
 }
 
 // ClickTray simulates the user clicking the i-th tray icon made, and

@@ -187,4 +187,31 @@ func TestTrayRemovableAndVisibility(t *testing.T) {
 	if icon.Visible() {
 		t.Fatal("Visible() = true after Destroy, want false")
 	}
+	if icon.Occluded() {
+		t.Fatal("Occluded() = true after Destroy, want false")
+	}
+}
+
+func TestTrayOccluded(t *testing.T) {
+	icon, err := NewTray(TrayOptions{ID: "occluded"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer icon.Destroy()
+	i := len(fb.TrayStates()) - 1
+	if icon.Occluded() {
+		t.Fatal("fresh tray Occluded() = true, want false")
+	}
+	onMain(func() { fb.SetTrayOccluded(i, true) })
+	if !icon.Occluded() || !icon.Visible() {
+		t.Fatalf("occluded tray: visible=%v occluded=%v, want true/true", icon.Visible(), icon.Occluded())
+	}
+	onMain(func() { fb.SetTrayOccluded(i, false) })
+	if icon.Occluded() {
+		t.Fatal("restored tray Occluded() = true, want false")
+	}
+	onMain(func() { fb.SetTrayVisible(i, false) })
+	if !icon.Occluded() {
+		t.Fatal("hidden tray Occluded() = false, want true")
+	}
 }

@@ -1098,6 +1098,14 @@ func (t *Tray) Visible() bool {
 	return onMainValue(func() bool { return t.native != nil && t.native.Visible() })
 }
 
+// Occluded reports whether the system currently hides the icon from screen
+// even when Visible() is true, such as behind a MacBook notch, a crowded
+// menu bar, or macOS Menu Bar settings. Returns false on platforms that do
+// not report occlusion or before a freshly created status item has a frame.
+func (t *Tray) Occluded() bool {
+	return onMainValue(func() bool { return t.native != nil && t.native.Occluded() })
+}
+
 // SetVisible shows or hides the icon. Calling SetVisible(true) restores an
 // icon that the user removed from the macOS menu bar with ⌘-drag.
 func (t *Tray) SetVisible(visible bool) { t.do(func(n platform.Tray) { n.SetVisible(visible) }) }

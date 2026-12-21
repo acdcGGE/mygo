@@ -770,7 +770,8 @@ func (t *tray) SetID(string) {}
 // icons show.
 func (t *tray) SetRemovable(bool) {}
 
-func (t *tray) Visible() bool { return t.ind != 0 && !t.hidden }
+func (t *tray) Visible() bool  { return t.ind != 0 && !t.hidden }
+func (t *tray) Occluded() bool { return false }
 
 // SetVisible shows or hides the icon, through the indicator's status.
 func (t *tray) SetVisible(visible bool) {

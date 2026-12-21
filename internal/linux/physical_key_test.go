@@ -49,6 +49,16 @@ func TestEventPhysicalKey(t *testing.T) {
 	}
 }
 
+func TestKeyvalFunctionKeysF13ToF24(t *testing.T) {
+	for n := 1; n <= 24; n++ {
+		kv := uint32(0xffbe + n - 1)
+		want := platform.KeyF1 + platform.Key(n-1)
+		if got := keyvalKey(kv); got != want {
+			t.Errorf("keyvalKey(%#x) = %v, want %v", kv, got, want)
+		}
+	}
+}
+
 func TestCursorNames(t *testing.T) {
 	// Every cursor has its CSS name, which cursor themes name theirs by.
 	for c := platform.CursorDefault; c <= platform.CursorNoDrop; c++ {

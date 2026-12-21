@@ -1336,7 +1336,7 @@ func vkKey(vk uintptr) platform.Key {
 		return platform.Key0 + platform.Key(vk-'0')
 	case vk >= 0x60 && vk <= 0x69: // the numeric keypad
 		return platform.Key0 + platform.Key(vk-0x60)
-	case vk >= 0x70 && vk <= 0x7B:
+	case vk >= 0x70 && vk <= 0x87:
 		return platform.KeyF1 + platform.Key(vk-0x70)
 	}
 	switch vk {

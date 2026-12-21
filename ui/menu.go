@@ -1050,7 +1050,7 @@ func keyName(k Key) string {
 		return string(rune('a' + k - KeyA))
 	case k >= Key0 && k <= Key9:
 		return string(rune('0' + k - Key0))
-	case k >= KeyF1 && k <= KeyF12:
+	case k >= KeyF1 && k <= KeyF24:
 		return "F" + strconv.Itoa(int(k-KeyF1)+1)
 	}
 	switch k {

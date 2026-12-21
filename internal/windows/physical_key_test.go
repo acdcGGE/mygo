@@ -57,6 +57,8 @@ func TestKeyAndPosition(t *testing.T) {
 		{"unknown layout shifted typing", 0xDF, 41, platform.ModShift, false, platform.KeyUnknown, platform.KeyBackquote, false},
 		{"release after modifiers lifted", 0xDF, 41, 0, true, platform.KeyUnknown, platform.KeyBackquote, true},
 		{"unmapped scan code", 0xDF, 0, platform.ModCtrl, false, platform.KeyUnknown, platform.KeyUnknown, false},
+		{"VK_F13", 0x7C, 0, platform.ModCtrl | platform.ModShift | platform.ModSuper, false, platform.KeyF13, platform.KeyUnknown, true},
+		{"VK_F24", 0x87, 0, 0, false, platform.KeyF24, platform.KeyUnknown, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key, physical, ok := keyAndPosition(tc.vk, tc.scan<<16, tc.release, tc.mods)

@@ -721,6 +721,8 @@ var named = map[string]platform.Key{
 	"BrowserBack": platform.KeyBack, "BrowserForward": platform.KeyForward,
 	"F1": platform.KeyF1, "F2": platform.KeyF2, "F3": platform.KeyF3, "F4": platform.KeyF4, "F5": platform.KeyF5, "F6": platform.KeyF6,
 	"F7": platform.KeyF7, "F8": platform.KeyF8, "F9": platform.KeyF9, "F10": platform.KeyF10, "F11": platform.KeyF11, "F12": platform.KeyF12,
+	"F13": platform.KeyF13, "F14": platform.KeyF14, "F15": platform.KeyF15, "F16": platform.KeyF16, "F17": platform.KeyF17, "F18": platform.KeyF18,
+	"F19": platform.KeyF19, "F20": platform.KeyF20, "F21": platform.KeyF21, "F22": platform.KeyF22, "F23": platform.KeyF23, "F24": platform.KeyF24,
 }
 
 var codes = map[string]platform.Key{

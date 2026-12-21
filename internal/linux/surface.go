@@ -1036,7 +1036,7 @@ func keyvalKey(keyval uint32) platform.Key {
 	if k, ok := gdkKeys[keyval]; ok {
 		return k
 	}
-	if keyval >= 0xffbe && keyval <= 0xffc9 {
+	if keyval >= 0xffbe && keyval <= 0xffd5 {
 		return platform.KeyF1 + platform.Key(keyval-0xffbe)
 	}
 	if r := gdkKeyvalToUnicode(keyval); r != 0 {

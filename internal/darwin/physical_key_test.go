@@ -23,6 +23,7 @@ func TestKeyAtCodeANSI(t *testing.T) {
 		0x2C: platform.KeySlash, 0x2F: platform.KeyPeriod, 0x32: platform.KeyBackquote,
 		// Non-text keys come from macKeys.
 		0x24: platform.KeyEnter, 0x31: platform.KeySpace, 0x7B: platform.KeyLeft,
+		0x69: platform.KeyF13, 0x6B: platform.KeyF14, 0x5A: platform.KeyF20,
 	}
 	for code, k := range want {
 		if got := keyAtCode(code); got != k {

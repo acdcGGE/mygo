@@ -983,6 +983,8 @@ var macKeys = map[uint16]platform.Key{
 	0x7A: platform.KeyF1, 0x78: platform.KeyF2, 0x63: platform.KeyF3, 0x76: platform.KeyF4,
 	0x60: platform.KeyF5, 0x61: platform.KeyF6, 0x62: platform.KeyF7, 0x64: platform.KeyF8,
 	0x65: platform.KeyF9, 0x6D: platform.KeyF10, 0x67: platform.KeyF11, 0x6F: platform.KeyF12,
+	0x69: platform.KeyF13, 0x6B: platform.KeyF14, 0x71: platform.KeyF15, 0x6A: platform.KeyF16,
+	0x40: platform.KeyF17, 0x4F: platform.KeyF18, 0x50: platform.KeyF19, 0x5A: platform.KeyF20,
 	0x6E: platform.KeyContextMenu,
 }
 

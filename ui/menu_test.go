@@ -14,6 +14,19 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
+func TestFunctionKeysF13ToF24(t *testing.T) {
+	for n := 13; n <= 24; n++ {
+		k := KeyF1 + Key(n-1)
+		want := "F" + strconv.Itoa(n)
+		if got := accelerator(0, k); got != want {
+			t.Errorf("accelerator(0, KeyF%d) = %q, want %q", n, got, want)
+		}
+		if got := accelerator(Ctrl|Shift|Super, k); got == "" || got[len(got)-len(want):] != want {
+			t.Errorf("accelerator(Ctrl|Shift|Super, KeyF%d) = %q, want suffix %q", n, got, want)
+		}
+	}
+}
+
 func TestContextMenu(t *testing.T) {
 	var (
 		chosen       []string

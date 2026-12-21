@@ -33,6 +33,8 @@ func TestKeyOf(t *testing.T) {
 		{"Enter", "Enter", platform.KeyEnter},
 		{"ArrowLeft", "ArrowLeft", platform.KeyLeft},
 		{"F12", "F12", platform.KeyF12},
+		{"F13", "F13", platform.KeyF13},
+		{"F24", "F24", platform.KeyF24},
 		{"BrowserBack", "BrowserBack", platform.KeyBack},
 		{"Unidentified", "", platform.KeyUnknown},
 	} {

@@ -61,7 +61,31 @@ func (v *videoEngine) wakeWindow() {
 
 func (v *videoEngine) setLoop(loop bool) {
 	v.loop = loop
+	if v.closed {
+		return
+	}
 	v.e.SetLoop(loop)
+}
+
+func (v *videoEngine) duration() time.Duration {
+	if v.closed {
+		return 0
+	}
+	return v.e.Duration()
+}
+
+func (v *videoEngine) setRate(r float64) {
+	if v.closed {
+		return
+	}
+	v.e.SetRate(r)
+}
+
+func (v *videoEngine) setVolume(vol float64) {
+	if v.closed {
+		return
+	}
+	v.e.SetVolume(vol)
 }
 
 // syncState refreshes cached state and error from the engine so queries
@@ -136,14 +160,33 @@ func (v *videoEngine) seek(d time.Duration) {
 	v.wakeWindow()
 }
 
-func (v *videoEngine) close() {
+func (v *videoEngine) detach() func() {
 	if v.closed {
-		return
+		return nil
 	}
 	v.closed = true
-	v.e.SetWake(nil)
-	v.e.Close()
 	v.state = media.Ended
+	v.mu.Lock()
+	v.wake = weak.Pointer[engine]{}
+	v.mu.Unlock()
+	e := v.e
+	v.e = nil
+	if e == nil {
+		return nil
+	}
+	e.SetWake(nil)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = e.Close()
+		})
+	}
+}
+
+func (v *videoEngine) close() {
+	if fn := v.detach(); fn != nil {
+		fn()
+	}
 }
 
 // hold pauses the engine for the player, or lets it play again.
@@ -257,6 +300,9 @@ func (v *videoEngine) unseen() {
 // out of the view plays on, unseen, once it has sound.
 func (v *videoEngine) setMuted(m bool) {
 	v.muted = m
+	if v.closed {
+		return
+	}
 	v.e.SetMuted(m)
 	switch {
 	case !m && (v.shown || v.played):

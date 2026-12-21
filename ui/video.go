@@ -282,7 +282,7 @@ func (p *VideoPlayer) Err() error {
 // live stream, or a decoder that does not report it.
 func (p *VideoPlayer) Duration() time.Duration {
 	if p.eng != nil {
-		return p.eng.e.Duration()
+		return p.eng.duration()
 	}
 	if d, ok := p.dec.d.(interface{ Duration() time.Duration }); ok {
 		return d.Duration()
@@ -331,7 +331,7 @@ func (p *VideoPlayer) SetRate(r float64) *VideoPlayer {
 	}
 	p.rate = r
 	if p.eng != nil {
-		p.eng.e.SetRate(r)
+		p.eng.setRate(r)
 	}
 	return p
 }
@@ -345,7 +345,7 @@ func (p *VideoPlayer) Rate() float64 { return p.rate }
 func (p *VideoPlayer) SetVolume(v float64) *VideoPlayer {
 	p.volume = min(max(v, 0), 1)
 	if p.eng != nil {
-		p.eng.e.SetVolume(p.volume)
+		p.eng.setVolume(p.volume)
 	}
 	return p
 }
@@ -368,6 +368,38 @@ func (p *VideoPlayer) SetMuted(m bool) *VideoPlayer {
 // Muted reports whether the video's sound is silenced (SetMuted).
 func (p *VideoPlayer) Muted() bool { return p.muted }
 
+// Detach disconnects the player from the UI on the main thread and returns
+// a cleanup function that shuts down its underlying engine or decoder.
+// Once Detach returns, the player is closed and no further UI frame or
+// control call touches its engine, so the returned function is safe to run
+// from any goroutine (for example on a background worker so a slow system
+// shutdown does not stall the UI thread). Calling Detach again, or after
+// Close, returns nil.
+func (p *VideoPlayer) Detach() func() {
+	if p.closed {
+		return nil
+	}
+	p.closed, p.ended = true, true
+	if p.eng != nil {
+		return p.eng.detach()
+	}
+	p.dec.halt()
+	done := p.done
+	p.frames, p.done, p.stop = nil, nil, nil
+	if c, ok := p.dec.d.(io.Closer); ok {
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				if done != nil {
+					<-done
+				}
+				c.Close()
+			})
+		}
+	}
+	return nil
+}
+
 // Close stops decoding, and closes the decoder if it is an io.Closer, on
 // a goroutine of its own once the frame it may be decoding is done; or
 // stops the system's player, and its sound. The video shows the frame it
@@ -376,21 +408,14 @@ func (p *VideoPlayer) Close() {
 	if p.closed {
 		return
 	}
-	p.closed, p.ended = true, true
 	if p.eng != nil {
-		p.eng.close()
+		if closeEngine := p.Detach(); closeEngine != nil {
+			closeEngine()
+		}
 		return
 	}
-	p.dec.halt()
-	done := p.done
-	p.frames, p.done, p.stop = nil, nil, nil
-	if c, ok := p.dec.d.(io.Closer); ok {
-		go func() {
-			if done != nil {
-				<-done
-			}
-			c.Close()
-		}()
+	if closeDecoder := p.Detach(); closeDecoder != nil {
+		go closeDecoder()
 	}
 }
 

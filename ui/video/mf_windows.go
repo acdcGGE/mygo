@@ -1021,10 +1021,22 @@ func (e *mfEngine) freeFrame(f *sharedFrame) {
 }
 
 // readBack copies texture i of the ring into premultiplied RGBA, for the
-// CPU renderer, through a staging texture.
+// CPU renderer, through a staging texture. Uses TryRLock on e.life so an
+// asynchronous Close running engineShutdown on a worker goroutine never
+// stalls the UI thread or races with e.release().
 func (e *mfEngine) readBack(i int, dst []byte) []byte {
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed || !e.life.TryRLock() {
+		return nil
+	}
+	defer e.life.RUnlock()
+	e.mu.Lock()
+	closed = e.closed
+	e.mu.Unlock()
 	f := &e.ring[i]
-	if e.closed || f.tex == 0 || e.vdev == nil {
+	if closed || f.tex == 0 || e.vdev == nil {
 		return nil
 	}
 	e.vdev.ctxMu.Lock()

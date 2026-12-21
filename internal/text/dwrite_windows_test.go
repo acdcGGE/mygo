@@ -58,3 +58,30 @@ func TestDWriteRegisterKeepsFontDataInPlace(t *testing.T) {
 	}
 	runtime.KeepAlive(systems)
 }
+
+// An emoji presentation sequence draws in color even when the text's font
+// has its character: Segoe UI has digits and ©, and DirectWrite's fallback
+// left 1️⃣ and ©️ in it, a monochrome boxed digit crowding the next
+// character. A keycap without U+FE0F, and © alone, stay text.
+func TestDWriteEmojiPresentationSequencesDrawInColor(t *testing.T) {
+	s := newSystem()
+	s.mu.Lock()
+	has := s.engine().(*dwrite).hasSystem("Segoe UI Emoji")
+	s.mu.Unlock()
+	if !has {
+		t.Skip("no Segoe UI Emoji")
+	}
+	first := func(text string) Glyph {
+		return s.Layout(Params{Text: text, Style: Style{Size: 20, Family: "system-ui, Microsoft YaHei UI"}}).Lines[0].Glyphs[0]
+	}
+	for _, text := range []string{"1\uFE0F\u20E3例", "#\uFE0F\u20E3例", "\u00A9\uFE0F例", "\u2764\uFE0F\u200D\U0001F525例"} {
+		if g := first(text); !g.Font.color {
+			t.Errorf("%+q: first glyph (%d runes) draws in monochrome, want the color emoji", text, g.Runes)
+		}
+	}
+	for _, text := range []string{"1\u20E3例", "\u00A9例", "1例"} {
+		if g := first(text); g.Font.color {
+			t.Errorf("%+q: first glyph draws in color, want text", text)
+		}
+	}
+}

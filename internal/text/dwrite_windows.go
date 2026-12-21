@@ -1372,6 +1372,19 @@ func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, sp
 		e.spacing(layout, sp.LetterSpacing, sp.SpacingSet, r)
 		e.typography(layout, sp.Features, r)
 	}
+	// Emoji presentation sequences take Segoe UI Emoji: DirectWrite's
+	// fallback keeps a character the text's font has in it, U+FE0F or
+	// not, and Segoe UI has digits, © and ® and draws a keycap as a
+	// boxed digit in monochrome (1️⃣, as Zhihu numbers points).
+	if runs := emojiPresentationRuns(text); len(runs) > 0 && e.hasSystem("Segoe UI Emoji") {
+		name := utf16z("Segoe UI Emoji")
+		for _, run := range runs {
+			r := textRange(run[0], run[1])
+			call(layout, layoutSetFontCollection, e.collection(false), r)
+			call(layout, layoutSetFontFamilyName, uintptr(unsafe.Pointer(&name[0])), r)
+		}
+		runtime.KeepAlive(name)
+	}
 	// The runes in other languages than the format's: those of spans, and
 	// Han characters in a language that does not write them, which keep
 	// the user's locale.
@@ -1794,6 +1807,31 @@ func (e *dwrite) isThin(face uintptr) bool {
 	}
 	e.thin[face] = t
 	return t
+}
+
+// emojiPresentationRuns returns the [start, end) runes of the emoji
+// presentation sequences of text (UTS #51): a character and U+FE0F, a
+// keycap's U+20E3 after it, and what U+200D joins to them.
+func emojiPresentationRuns(text []rune) [][2]int {
+	var runs [][2]int
+	for i := 0; i+1 < len(text); i++ {
+		if text[i+1] != 0xFE0F || text[i] == 0xFE0F || text[i] == 0x200D {
+			continue
+		}
+		end := i + 2
+		if end < len(text) && text[end] == 0x20E3 {
+			end++
+		}
+		for end+1 < len(text) && text[end] == 0x200D {
+			end += 2
+			if end < len(text) && text[end] == 0xFE0F {
+				end++
+			}
+		}
+		runs = append(runs, [2]int{i, end})
+		i = end - 1
+	}
+	return runs
 }
 
 // emojiCluster reports whether a cluster of code units drawn with a color

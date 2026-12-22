@@ -625,6 +625,8 @@ type SurfaceEvent struct {
 	// ScrollPages gives a vertical wheel's signed distance in pages when
 	// the user scrolls a screen at a time. Handlers still get DY in DIPs.
 	ScrollPages int16
+	// NoScroll leaves the wheel to handlers when the user chose zero lines.
+	NoScroll bool
 	// Scale is PointerZoom's, and Rotation the radians clockwise two fingers
 	// turned since the last, on touch screens.
 	Scale, Rotation float64

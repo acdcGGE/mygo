@@ -59,14 +59,14 @@ func TestWheelPages(t *testing.T) {
 	var s ScrollState
 	var handled []float32
 	tt := coreNewTester(func(c *context) {
-		coreScroll(c).Height(180).TrackScroll(&s).HandleInput(func(ev InputEvent) bool {
+		coreScrollBoth(c).Size(250, 180).TrackScroll(&s).HandleInput(func(ev InputEvent) bool {
 			if ev.Kind != InputScroll || ev.Mods&Ctrl == 0 {
 				return false
 			}
 			handled = append(handled, ev.DY)
 			return true
 		}).Children(func() {
-			coreBox(c).Height(2000).Shrink(0)
+			coreBox(c).Size(2000, 2000).Shrink(0)
 		})
 	}, 320, 400)
 	tt.Move(40, 40)
@@ -93,6 +93,14 @@ func TestWheelPages(t *testing.T) {
 	turn(-1, 0)
 	if s.Y != 360 {
 		t.Errorf("page up with less motion: at %v, want 360", s.Y)
+	}
+	turn(1, Shift)
+	if s.X != 250 || s.Y != 360 {
+		t.Errorf("Shift and the wheel: at %v,%v, want 250,360", s.X, s.Y)
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 40, Y: 40, DY: 99, NoScroll: true})
+	if s.Y != 360 {
+		t.Errorf("zero lines moved the container to %v", s.Y)
 	}
 }
 

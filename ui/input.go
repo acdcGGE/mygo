@@ -137,7 +137,7 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		}
 	case platform.PointerScroll:
 		rt.pointerMove(x, y)
-		took, sideways := rt.scroll(float32(ev.DX), float32(ev.DY), Modifiers(ev.Mods), ev.Precise, ev.Momentum)
+		took, sideways := rt.scroll(&ev)
 		taken = took
 		if ev.Swipe {
 			taken = sideways
@@ -946,7 +946,9 @@ func (s *state) quietClick(mods Modifiers) {
 // whether a handler took it or a container moved, and sideways whether a
 // handler took it or a container moved sideways: a touchpad's swipe
 // between pages goes on where nothing did.
-func (rt *engine) scroll(dx, dy float32, mods Modifiers, precise, momentum bool) (took, sideways bool) {
+func (rt *engine) scroll(wheel *platform.SurfaceEvent) (took, sideways bool) {
+	dx, dy := float32(wheel.DX), float32(wheel.DY)
+	mods, precise := Modifiers(wheel.Mods), wheel.Precise
 	chain := rt.appendHitChain(rt.chain[:0], rt.pointerX, rt.pointerY)
 	rt.chain = chain[:0]
 	// From the innermost element out, the first handling its input to
@@ -955,11 +957,14 @@ func (rt *engine) scroll(dx, dy float32, mods Modifiers, precise, momentum bool)
 	// scrolls under what it shows over its text. Scroll containers move
 	// only when no handler takes it, so a handler around one, as a canvas
 	// that zooms with Ctrl and the wheel, still sees it first.
-	ev := InputEvent{Kind: InputScroll, DX: dx, DY: dy, Mods: mods, Precise: precise, Momentum: momentum}
+	ev := InputEvent{Kind: InputScroll, DX: dx, DY: dy, Mods: mods, Precise: precise, Momentum: wheel.Momentum}
 	for _, id := range chain {
 		if s := rt.states[id]; s != nil && s.input != nil && s.flags&flagDisabled == 0 && rt.deliver(s, ev) {
 			return true, true
 		}
+	}
+	if wheel.NoScroll {
+		return false, false
 	}
 	// Shift turns the wheel sideways: down is toward the end, which is
 	// to the left right to left.
@@ -976,6 +981,13 @@ func (rt *engine) scroll(dx, dy float32, mods Modifiers, precise, momentum bool)
 			continue
 		}
 		sx, sy := s.vector(rt.pointerX, rt.pointerY, dx, dy)
+		if pages := float32(wheel.ScrollPages); pages != 0 {
+			if shifted {
+				sx, sy = pages*s.w, 0
+			} else {
+				sx, sy = 0, pages*s.h
+			}
+		}
 		if shifted && s.rtl {
 			sx = -sx
 		}

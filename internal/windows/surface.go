@@ -41,8 +41,8 @@ var (
 	procImmNotifyIME          = imm32.NewProc("ImmNotifyIME")
 	surfaceClassRegistered    bool
 	surfaceCursors            = map[platform.Cursor]uintptr{}
-	surfaceWheelLines         = 0
-	surfaceWheelLinesQueried  = false
+	surfaceWheelLines         uint32
+	surfaceWheelLinesQueried  bool
 )
 
 const (
@@ -1077,11 +1077,26 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Scale: math.Exp(float64(delta) / 120 * math.Ln2 / 3), Mods: mods()})
 			return 0, true
 		}
-		// A line of the system's "lines to scroll" is 33 DIPs, as
-		// browsers scroll about 100 pixels a notch at the default 3;
-		// the terminal plugin scrolls a row a line (wheelRows).
-		dist := float64(delta) / 120 * float64(wheelLines()) * 33
 		ev := platform.SurfaceEvent{Kind: platform.PointerScroll, X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Mods: mods(), Precise: precise}
+		lines := wheelLines()
+		const wheelPageScroll = 0xffffffff
+		switch {
+		case precise || m == wmMouseHWheel:
+			// Keep the existing scale for touchpads and horizontal wheels.
+			if lines == 0 || lines >= 100 {
+				lines = 3
+			}
+		case lines == wheelPageScroll:
+			// Only the container knows how far a page goes. Handlers
+			// counting notches still get the usual distance.
+			ev.ScrollPages = -(delta / 120)
+			lines = 3
+		case lines == 0:
+			ev.NoScroll = true
+			lines = 3
+		}
+		// A line is 33 DIPs, about 100 a notch at the default 3.
+		dist := float64(delta) / 120 * float64(lines) * 33
 		if m == wmMouseWheel {
 			ev.DY = -dist
 		} else {
@@ -1268,15 +1283,13 @@ func imeString(himc, which uintptr) string {
 	return string(utf16.Decode(buf))
 }
 
-func wheelLines() int {
+func wheelLines() uint32 {
 	if !surfaceWheelLinesQueried {
-		surfaceWheelLinesQueried = true
 		var n uint32
-		if r, _, _ := procSystemParametersInfoW.Call(spiGetWheelScrollLns, 0, uintptr(unsafe.Pointer(&n)), 0); r != 0 && n > 0 && n < 100 {
-			surfaceWheelLines = int(n)
-		} else {
-			surfaceWheelLines = 3
+		if r, _, _ := procSystemParametersInfoW.Call(spiGetWheelScrollLns, 0, uintptr(unsafe.Pointer(&n)), 0); r == 0 {
+			return 3
 		}
+		surfaceWheelLines, surfaceWheelLinesQueried = n, true
 	}
 	return surfaceWheelLines
 }

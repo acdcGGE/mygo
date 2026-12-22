@@ -444,6 +444,7 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 		b.powerMessage(m, wp)
 		return 1, false // TRUE for power broadcasts, and default handling
 	case wmSettingChange:
+		surfaceWheelLinesQueried = false
 		if preferencesChanged(wp, lp) {
 			b.dropMenuFonts() // the size of text, or the menu font
 		}

@@ -55,6 +55,47 @@ func TestWheelGlides(t *testing.T) {
 	}
 }
 
+func TestWheelPages(t *testing.T) {
+	var s ScrollState
+	var handled []float32
+	tt := coreNewTester(func(c *context) {
+		coreScroll(c).Height(180).TrackScroll(&s).HandleInput(func(ev InputEvent) bool {
+			if ev.Kind != InputScroll || ev.Mods&Ctrl == 0 {
+				return false
+			}
+			handled = append(handled, ev.DY)
+			return true
+		}).Children(func() {
+			coreBox(c).Height(2000).Shrink(0)
+		})
+	}, 320, 400)
+	tt.Move(40, 40)
+	turn := func(pages int16, mods Modifiers) {
+		tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 40, Y: 40,
+			DY: 99 * float64(pages), ScrollPages: pages, Mods: platform.Modifiers(mods)})
+	}
+	turn(1, 0)
+	tt.Advance(50 * time.Millisecond)
+	if s.Y <= 0 || s.Y >= 180 {
+		t.Errorf("a page on its way: at %v", s.Y)
+	}
+	turn(2, 0)
+	tt.Advance(time.Second)
+	if s.Y != 540 {
+		t.Errorf("three pages of the container: at %v, want 540", s.Y)
+	}
+	turn(-1, Ctrl)
+	tt.Advance(time.Second)
+	if len(handled) != 1 || handled[0] != -99 || s.Y != 540 {
+		t.Errorf("Ctrl and the wheel: handler got %v, scroll at %v", handled, s.Y)
+	}
+	tt.SetPreferences(Preferences{ReduceMotion: true, TextScale: 1})
+	turn(-1, 0)
+	if s.Y != 360 {
+		t.Errorf("page up with less motion: at %v, want 360", s.Y)
+	}
+}
+
 func TestWheelMomentumReachesInput(t *testing.T) {
 	var got InputEvent
 	tt := coreNewTester(func(c *context) {

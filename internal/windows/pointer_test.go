@@ -94,6 +94,18 @@ func TestDrawnCursors(t *testing.T) {
 	}
 }
 
+func TestWheelSettingChange(t *testing.T) {
+	const spiSetWheelScrollLines = 0x0069
+	lines := wheelLines()
+	// Simulate a previously different setting without changing the user's.
+	surfaceWheelLines = lines ^ 1
+	var b Backend
+	b.appMessage(wmSettingChange, spiSetWheelScrollLines, 0)
+	if got := wheelLines(); got != lines {
+		t.Errorf("after WM_SETTINGCHANGE: got %d lines, want %d", got, lines)
+	}
+}
+
 // A touchpad scrolls precisely even when its driver sends whole notches;
 // a mouse wheel's notches do not, while a fraction of one does.
 func TestWheelPrecise(t *testing.T) {

@@ -231,6 +231,11 @@ func TestTextInputContextMenu(t *testing.T) {
 		t.Errorf("copied %q", tt.Clipboard())
 	}
 	tt.SetClipboard("bye")
+	tt.h.reading = func() {
+		if tt.rt.inFrame {
+			t.Error("Paste read the clipboard while drawing")
+		}
+	}
 	tt.Key(0, KeyContextMenu)
 	if err := tt.ChooseMenuItem("Paste"); err != nil {
 		t.Fatal(err)

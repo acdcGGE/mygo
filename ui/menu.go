@@ -895,7 +895,24 @@ func (rt *engine) menuCommand(id uint64, name string) {
 		rt.deliver(s, InputEvent{Kind: InputCommand, Text: name})
 		rt.blinkStart = rt.now()
 	} else if s != nil && s.editor != nil {
-		if !rt.textSelectionCommand(s, name) {
+		if w := s.editor.client; w != nil && (name == "paste" || name == "pasteAndMatchStyle") {
+			// Like a paste key, read between frames: GTK may run its event
+			// loop here. A drawn menu chooses the item during a frame.
+			paste := func() {
+				if s := w.state(); s != nil && s.flags&flagDisabled == 0 {
+					w.ed.queue = append(w.ed.queue, editEvent{kind: editCommand, text: name})
+					w.prepare()
+					rt.requestFrame()
+				}
+			}
+			if !rt.inFrame {
+				paste()
+			} else if h, ok := rt.host.(*headless); ok {
+				h.later = append(h.later, paste)
+			} else {
+				rt.host.post(paste)
+			}
+		} else if !rt.textSelectionCommand(s, name) {
 			s.editor.queue = append(s.editor.queue, editEvent{kind: editCommand, text: name})
 		}
 		rt.blinkStart = rt.now()

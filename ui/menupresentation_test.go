@@ -157,6 +157,15 @@ func TestMenuPresentationTextInput(t *testing.T) {
 	if value != "" || tt.h.clipboard != "hello" {
 		t.Fatalf("after Cut: value %q, clipboard %q", value, tt.h.clipboard)
 	}
+	rightClickField(t, tt, "Name")
+	tt.h.reading = func() {
+		if tt.rt.inFrame {
+			t.Error("Paste read the clipboard while drawing")
+		}
+	}
+	if err := tt.ChooseMenuItem("Paste"); err != nil || value != "hello" {
+		t.Fatalf("after Paste: value %q, error %v", value, err)
+	}
 	// Shift+F10 opens it from the keyboard.
 	value = "again"
 	tt.Frame()

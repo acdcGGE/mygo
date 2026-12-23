@@ -1201,8 +1201,7 @@ func (rt *engine) claimedAround(k keyEvent, window, control bool) bool {
 	return false
 }
 
-// keyDown handles a key pressed, and reports whether an element took it as
-// it came (HandleInput).
+// keyDown handles a key pressed and reports whether the system should leave it to the content.
 func (rt *engine) keyDown(mods Modifiers, key Key, repeat bool) bool {
 	return rt.keyDownPhysical(mods, key, KeyUnknown, CodeUnknown, repeat)
 }
@@ -1328,10 +1327,10 @@ func (rt *engine) keyDownPhysical(mods Modifiers, key, physical Key, code KeyCod
 	}
 	rt.keys = append(rt.keys, k)
 	rt.requestFrame()
-	// The keys that go back, which a shortcut or the overlay on top (a
-	// dialog, a menu) takes in the next frame: the system leaves them alone
-	// then, as Android's back then goes back in the app rather than out of it.
-	if (key == KeyBack || key == KeyEscape) && mods == 0 {
+	// Report shortcuts before they run in the next frame: Android would
+	// otherwise go back, and Windows would send the Alt chord's WM_SYSCHAR
+	// to the menu. Alt+Space opens the window menu.
+	if (key == KeyBack || key == KeyEscape) && mods == 0 || mods&^Shift == Alt && key != KeySpace {
 		_, found := routeKey(rt.regs, rt.focusChain(), k)
 		return found
 	}

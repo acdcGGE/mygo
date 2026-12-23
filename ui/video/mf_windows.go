@@ -123,6 +123,7 @@ var (
 	iidIUnknown                    = guid{0, 0, 0, [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
 	iidID3D10Multithread           = guid{0x9b7e4e00, 0x342c, 0x4106, [8]byte{0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}}
 	iidIDXGIKeyedMutex             = guid{0x9d8e1289, 0xd7b3, 0x465f, [8]byte{0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d}}
+	iidIDXGIDevice3                = guid{0x6007896c, 0x3244, 0x4afd, [8]byte{0xbf, 0x18, 0xa6, 0xd3, 0xbe, 0xda, 0x50, 0x23}}
 	iidIDXGIResource1              = guid{0x30961379, 0x4609, 0x4a41, [8]byte{0x99, 0x8e, 0x54, 0xfe, 0x56, 0x7e, 0xe0, 0xc1}}
 	mfMediaEngineCallback          = guid{0xc60381b8, 0x83a4, 0x41f8, [8]byte{0xa3, 0xd0, 0xde, 0x05, 0x07, 0x68, 0x49, 0xa9}}
 	mfMediaEngineDXGIManager       = guid{0x065702da, 0x1094, 0x486d, [8]byte{0x86, 0x17, 0xee, 0x7c, 0xc4, 0xee, 0x46, 0x48}}
@@ -210,6 +211,8 @@ const (
 	errorGetExtendedCode = 4
 
 	multithreadSetProtected = 5
+
+	dxgiDeviceTrim = 17 // IDXGIDevice3
 
 	devCreateTexture2D        = 5
 	devGetDeviceRemovedReason = 39
@@ -456,7 +459,10 @@ type videoDevice struct {
 	ctxMu             sync.Mutex
 	dev, ctx, manager uintptr
 	mt                uintptr
-	refs              int
+	// refs counts the engines holding the device, the pool, and a trim due,
+	// which trimDue tells of. videoPool guards both.
+	refs    int
+	trimDue bool
 }
 
 var videoPool struct {
@@ -521,6 +527,47 @@ func (d *videoDevice) flush() {
 		call(d.ctx, ctxFlush)
 	}
 	d.ctxMu.Unlock()
+}
+
+// trimDelay is how long after an engine closes its device is trimmed: long
+// enough for Media Foundation to let go of the engine's decoder, on threads
+// of its own, and for videos closed together to share a trim, and short
+// enough that the video opened in its place shows no picture yet. A trim
+// takes 10 to 20 ms, and a second later cost that video a frame or two.
+const trimDelay = 100 * time.Millisecond
+
+// trimVideoDevice has the driver give back the memory it keeps for a device
+// to use again (IDXGIDevice3::Trim); tests replace it.
+var trimVideoDevice = func(dev uintptr) {
+	var d uintptr
+	if failed(call(dev, comQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIDevice3)), uintptr(unsafe.Pointer(&d)))) {
+		return // before Windows 8.1
+	}
+	call(d, dxgiDeviceTrim)
+	free(&d)
+}
+
+// trimLater trims the device in trimDelay, unless a trim is due already. The
+// device outlives its engines (videoPool), and with it the buffers the driver
+// made for their decoders: some 70 MB of the process's memory for each 4K
+// video on an NVIDIA GPU, which it kept with every video closed.
+func (d *videoDevice) trimLater() {
+	videoPool.Lock()
+	defer videoPool.Unlock()
+	if d.trimDue {
+		return
+	}
+	d.trimDue = true
+	d.refs++
+	time.AfterFunc(trimDelay, func() {
+		videoPool.Lock()
+		d.trimDue = false
+		videoPool.Unlock()
+		d.ctxMu.Lock()
+		trimVideoDevice(d.dev)
+		d.ctxMu.Unlock()
+		d.put()
+	})
 }
 
 func (d *videoDevice) freeNative() {
@@ -1372,6 +1419,7 @@ func (e *mfEngine) release() {
 		if hadFrames {
 			e.vdev.flush()
 		}
+		e.vdev.trimLater()
 		e.vdev.put()
 		e.vdev = nil
 	}

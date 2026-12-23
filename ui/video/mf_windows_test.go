@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // The structures passed to IPropertyStore have their layouts of 64-bit
@@ -77,10 +79,22 @@ func TestNotifyReferenceCountOutlivesEngine(t *testing.T) {
 	}
 }
 
+// letGoOfVideoDevice waits until only the pool holds the shared device: the
+// trim after an earlier test's videos holds it a moment longer.
+func letGoOfVideoDevice(t *testing.T) {
+	t.Helper()
+	wait.Until(t, "the shared device let go of", func() bool {
+		videoPool.Lock()
+		defer videoPool.Unlock()
+		return videoPool.cur == nil || videoPool.cur.refs == 1
+	})
+}
+
 func TestSharedVideoDeviceReusedAndRetiredOnRemoval(t *testing.T) {
 	if err := loadMediaFoundation(); err != nil {
 		t.Skip(err)
 	}
+	letGoOfVideoDevice(t)
 	d1, err := acquireVideoDevice()
 	if err != nil {
 		t.Skip(err)
@@ -117,6 +131,55 @@ func TestSharedVideoDeviceReusedAndRetiredOnRemoval(t *testing.T) {
 		t.Fatal("retired video device was not freed after last holder released it")
 	}
 	d3.put()
+}
+
+// Videos closed one after another have their device trimmed once, soon after,
+// and the device stays for the next video.
+func TestClosedVideosTrimSharedDevice(t *testing.T) {
+	if err := loadMediaFoundation(); err != nil {
+		t.Skip(err)
+	}
+	letGoOfVideoDevice(t)
+	d, err := acquireVideoDevice()
+	if err != nil {
+		t.Skip(err)
+	}
+	defer d.put()
+	trimmed := make(chan uintptr, 8)
+	prev := trimVideoDevice
+	trimVideoDevice = func(dev uintptr) {
+		prev(dev)
+		trimmed <- dev
+	}
+	defer func() { trimVideoDevice = prev }()
+
+	for range 3 {
+		e, err := newEngine(source{path: filepath.Join("testdata", "none.mp4")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Close()
+	}
+	select {
+	case dev := <-trimmed:
+		if dev != d.dev {
+			t.Fatalf("trimmed device %#x, want the shared %#x", dev, d.dev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the shared device was not trimmed after its videos closed")
+	}
+	time.Sleep(trimDelay + 500*time.Millisecond)
+	if n := len(trimmed); n != 0 {
+		t.Fatalf("%d more trims after one for three videos closed together", n)
+	}
+	next, err := acquireVideoDevice()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.put()
+	if next != d {
+		t.Fatal("the trimmed device was not kept for the next video")
+	}
 }
 
 // A seek the engine drops leaves the position the picture's: it held the

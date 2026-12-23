@@ -101,9 +101,9 @@ type window struct {
 	ignoreMouse  bool
 	inputRegion  []platform.Rect
 	allocWatched bool
-	// hiding tells that the window hides once the frame that asked for
-	// that returns (Hide), unless it shows again first.
-	hiding bool
+	// GTK must finish painting before hiding or destroying the window.
+	// Showing it again cancels only the hide (willShow).
+	hiding, closing, afterDrawQueued bool
 	// tlsRetry is the page to load again once WebKit finished its load
 	// that failed with a certificate the app allowed (auth.go).
 	tlsRetry string
@@ -781,13 +781,8 @@ func (w *window) Hide() {
 		return
 	}
 	if s := w.surface; s != nil && s.drawing() {
-		// Hiding releases the GL context of the area, which GTK still
-		// paints once the frame returns (#680): hide the window after,
-		// before the next events (G_PRIORITY_HIGH), as Close destroys it.
-		if !w.hiding {
-			w.hiding = true
-			gIdleAddFull(-100, cbHideLater, ptr(w.id), 0)
-		}
+		// Hiding releases the GL context GTK is painting with (#680).
+		w.hiding = true
 		return
 	}
 	w.hiding = false
@@ -1209,15 +1204,24 @@ func (w *window) Close() {
 	}
 	if !w.closed {
 		if s := w.surface; s != nil && s.drawing() {
-			// GTK uses the window once the frame returns: destroy it after,
-			// before the next events (G_PRIORITY_HIGH).
-			gIdleAddFull(-100, cbCloseLater, ptr(w.id), 0)
+			w.closing = true
 			return
 		}
 		if w.opts.Flyout != nil {
 			w.ungrab()
 		}
 		gtkWidgetDestroy(w.win)
+	}
+}
+
+// afterDraw queues work only as GTK's outermost drawing callback returns.
+// An idle source installed earlier could run in a nested loop (e.g. a
+// clipboard read) and starve the very event that lets the frame finish.
+func (s *surface) afterDraw() {
+	w := s.w
+	if (w.hiding || w.closing) && !w.afterDrawQueued && !w.closed && !s.drawing() {
+		w.afterDrawQueued = true
+		gIdleAddFull(-100, cbAfterDraw, ptr(w.id), 0) // G_PRIORITY_HIGH
 	}
 }
 
@@ -1695,7 +1699,7 @@ var (
 	cbCreate, cbClose, cbCrashed, cbButtonPress, cbAsyncReady, cbPNGWrite       ptr
 	cbDragData, cbDragDrop, cbPrintFinished, cbPrintFailed, cbPermission        ptr
 	cbMotion, cbControlsAllocated, cbDecorationLayout, cbActivationResize       ptr
-	cbCloseLater, cbHideLater, cbPlayingAudio, cbCaptureState                   ptr
+	cbAfterDraw, cbPlayingAudio, cbCaptureState                                 ptr
 	cbWindowRealize, cbWindowMap, cbWindowAllocated                             ptr
 )
 
@@ -1707,7 +1711,14 @@ func initWindowCallbacks() {
 	b := func() *Backend { return theBackend }
 	cbDeleteEvent = purego.NewCallback(func(widget, event, data ptr) bool {
 		if w := b().window(data); w != nil {
-			return !w.h.ShouldClose()
+			if !w.h.ShouldClose() {
+				return true
+			}
+			if s := w.surface; s != nil && s.drawing() {
+				// Stop GTK's default handler destroying the widget mid-frame.
+				w.Close()
+				return true
+			}
 		}
 		return false
 	})
@@ -1728,16 +1739,14 @@ func initWindowCallbacks() {
 			w.applyInputShape(false)
 		}
 	})
-	cbCloseLater = purego.NewCallback(func(data ptr) int32 {
+	cbAfterDraw = purego.NewCallback(func(data ptr) int32 {
 		if w := b().window(data); w != nil {
-			w.Close()
-		}
-		return 0 // G_SOURCE_REMOVE
-	})
-	cbHideLater = purego.NewCallback(func(data ptr) int32 {
-		if w := b().window(data); w != nil && w.hiding {
-			w.hiding = false
-			w.Hide()
+			w.afterDrawQueued = false
+			if w.closing {
+				w.Close()
+			} else if w.hiding {
+				w.Hide()
+			}
 		}
 		return 0 // G_SOURCE_REMOVE
 	})

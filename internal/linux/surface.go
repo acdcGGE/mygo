@@ -1170,6 +1170,7 @@ func initSurfaceCallbacks() {
 			return false
 		}
 		s.paceFrameClock()
+		previous := s.cr
 		s.cr = cr
 		// The frame the tick callback drew, unless GTK resized the area
 		// since; else GTK asked for this draw by itself, and the content
@@ -1182,7 +1183,8 @@ func initSurfaceCallbacks() {
 			s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
 		}
 		st.pix = nil
-		s.cr = 0
+		s.cr = previous
+		s.afterDraw()
 		return true
 	})
 	// The tick callback draws the frames asked for in memory, before GTK
@@ -1199,10 +1201,12 @@ func initSurfaceCallbacks() {
 			s.queueDraw()
 			return false
 		}
+		previous := s.ticking
 		s.again, s.ticking, s.staged.pix = false, true, nil
 		s.paceFrameClock()
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
-		s.ticking = false
+		s.ticking = previous
+		s.afterDraw()
 		if !s.again {
 			s.tick = 0
 		}
@@ -1249,14 +1253,16 @@ func initSurfaceCallbacks() {
 		if s == nil {
 			return false
 		}
+		previous := s.rendering
 		s.rendering, s.rendered, s.inMemory = true, true, false
 		s.paceFrameClock()
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
-		s.rendering = false
+		s.rendering = previous
 		if s.renderAgain {
 			s.renderAgain = false
 			s.queueRenderLater()
 		}
+		s.afterDraw()
 		return true
 	})
 	cbSurfaceSize = purego.NewCallback(func(widget, allocation, data ptr) {

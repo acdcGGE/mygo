@@ -1,4 +1,4 @@
-//go:build !(windows && (amd64 || arm64)) && !js
+//go:build !(windows && (amd64 || arm64 || loong64)) && !js
 
 package e2e
 
